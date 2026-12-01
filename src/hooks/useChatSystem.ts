@@ -12,6 +12,22 @@ import type {
   WorkspaceMember,
 } from "@/types/database";
 
+export function formatMessagePreview(msg: ChatMessage | undefined): string {
+  if (!msg) return "尚無訊息";
+  switch (msg.message_type) {
+    case "image":
+      return "[圖片]";
+    case "video":
+      return "[影片]";
+    case "audio":
+      return "[語音訊息]";
+    case "file":
+      return msg.media_name ? `[檔案] ${msg.media_name}` : "[檔案]";
+    default:
+      return msg.content || "新訊息";
+  }
+}
+
 interface UseChatSystemParams {
   workspaceId: string;
   currentMember: WorkspaceMember;
@@ -35,6 +51,9 @@ export function useChatSystem({
   const [messagesByChannel, setMessagesByChannel] = useState<
     Record<string, ChatMessage[]>
   >({});
+  const [lastMessageByChannel, setLastMessageByChannel] = useState<
+    Record<string, ChatMessage>
+  >({});
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [loadingChannels, setLoadingChannels] = useState(true);
@@ -46,6 +65,7 @@ export function useChatSystem({
     return map;
   }, [allMembers]);
 
+  // Fresh refs to completely eliminate Stale Closures in Realtime listeners
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
   const drawerOpenRef = useRef(isDrawerOpen);
@@ -57,7 +77,31 @@ export function useChatSystem({
   const memberMapRef = useRef(memberMap);
   memberMapRef.current = memberMap;
 
-  const getChannelTitle = useCallback(
+  const getDirectPeerMemberFrom = useCallback(
+    (
+      ch: ChatChannel,
+      cmList: ChannelMemberRow[],
+      mMap: Map<string, WorkspaceMember>
+    ): WorkspaceMember | null => {
+      if (ch.type !== "direct") return null;
+      const otherRow = cmList.find(
+        (cm) => cm.channel_id === ch.id && cm.member_id !== currentMember.id
+      );
+      if (otherRow) {
+        return mMap.get(otherRow.member_id) ?? null;
+      }
+      // Fallback: parse deterministic direct_key ("idA:idB")
+      if (ch.direct_key) {
+        const parts = ch.direct_key.split(":");
+        const otherId = parts.find((p) => p !== currentMember.id);
+        if (otherId) return mMap.get(otherId) ?? null;
+      }
+      return null;
+    },
+    [currentMember.id]
+  );
+
+  const getChannelTitleFrom = useCallback(
     (
       ch: ChatChannel,
       cmList: ChannelMemberRow[],
@@ -66,16 +110,10 @@ export function useChatSystem({
       if (ch.type === "group") {
         return ch.name ? `# ${ch.name}` : "# 群組頻道";
       }
-      const otherRow = cmList.find(
-        (cm) => cm.channel_id === ch.id && cm.member_id !== currentMember.id
-      );
-      if (otherRow) {
-        const other = mMap.get(otherRow.member_id);
-        return formatMemberDisplayName(other, "私訊對象");
-      }
-      return "1對1 私訊";
+      const peer = getDirectPeerMemberFrom(ch, cmList, mMap);
+      return formatMemberDisplayName(peer, "私訊對象");
     },
-    [currentMember.id]
+    [getDirectPeerMemberFrom]
   );
 
   const loadChannelsAndUnread = useCallback(async () => {
@@ -87,20 +125,49 @@ export function useChatSystem({
       } = await supabase.auth.getUser();
       if (!user) return;
 
-      const [{ data: chData }, { data: cmData }] = await Promise.all([
-        supabase
-          .from("channels")
-          .select("*")
-          .eq("workspace_id", workspaceId)
-          .order("is_default", { ascending: false })
-          .order("created_at", { ascending: true }),
-        supabase.from("channel_members").select("*"),
-      ]);
+      const [{ data: chData }, { data: cmData }, { data: recentMsgs }] =
+        await Promise.all([
+          supabase
+            .from("channels")
+            .select("*")
+            .eq("workspace_id", workspaceId)
+            .order("is_default", { ascending: false })
+            .order("created_at", { ascending: true }),
+          supabase.from("channel_members").select("*"),
+          supabase
+            .from("messages")
+            .select("*")
+            .eq("workspace_id", workspaceId)
+            .order("created_at", { ascending: false })
+            .limit(250),
+        ]);
 
       const loadedChannels = (chData ?? []) as ChatChannel[];
       const loadedCMs = (cmData ?? []) as ChannelMemberRow[];
       setChannels(loadedChannels);
       setChannelMembers(loadedCMs);
+
+      // Compute latest message preview per channel for left LINE sidebar
+      const latestMap: Record<string, ChatMessage> = {};
+      ((recentMsgs ?? []) as ChatMessage[]).forEach((m) => {
+        if (!latestMap[m.channel_id]) {
+          latestMap[m.channel_id] = m;
+        }
+      });
+      setLastMessageByChannel((prev) => {
+        const merged = { ...prev };
+        Object.entries(latestMap).forEach(([cid, msg]) => {
+          const cur = merged[cid];
+          if (
+            !cur ||
+            new Date(msg.created_at).getTime() >=
+              new Date(cur.created_at).getTime()
+          ) {
+            merged[cid] = msg;
+          }
+        });
+        return merged;
+      });
 
       // Compute unread counts per channel via channel_members.last_read_at
       const myMemberships = loadedCMs.filter(
@@ -134,6 +201,9 @@ export function useChatSystem({
     }
   }, [currentMember.id, setActiveChannelId, supabase, workspaceId]);
 
+  const loadChannelsRef = useRef(loadChannelsAndUnread);
+  loadChannelsRef.current = loadChannelsAndUnread;
+
   useEffect(() => {
     void loadChannelsAndUnread();
 
@@ -141,7 +211,7 @@ export function useChatSystem({
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_IN") {
-        void loadChannelsAndUnread();
+        void loadChannelsRef.current();
       }
     });
 
@@ -186,10 +256,24 @@ export function useChatSystem({
           .limit(200);
 
         if (!cancelled && data) {
-          setMessagesByChannel((prev) => ({
-            ...prev,
-            [activeChannelId]: data as ChatMessage[],
-          }));
+          const fetched = data as ChatMessage[];
+          setMessagesByChannel((prev) => {
+            // Keep any in-flight optimistic messages not yet confirmed in DB
+            const inFlight = (prev[activeChannelId] ?? []).filter(
+              (m) => m.isOptimistic
+            );
+            return {
+              ...prev,
+              [activeChannelId]: [...fetched, ...inFlight],
+            };
+          });
+          if (fetched.length > 0) {
+            const newest = fetched[fetched.length - 1];
+            setLastMessageByChannel((prev) => ({
+              ...prev,
+              [activeChannelId]: newest,
+            }));
+          }
         }
         if (!cancelled && drawerOpenRef.current) {
           void markChannelRead(activeChannelId);
@@ -222,7 +306,76 @@ export function useChatSystem({
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Realtime subscription for incoming messages & newly created channels
+  // Helper: append optimistic message immediately (0ms perceived latency)
+  const addOptimisticMessage = useCallback((optimistic: ChatMessage) => {
+    setMessagesByChannel((prev) => ({
+      ...prev,
+      [optimistic.channel_id]: [
+        ...(prev[optimistic.channel_id] ?? []),
+        optimistic,
+      ],
+    }));
+    setLastMessageByChannel((prev) => ({
+      ...prev,
+      [optimistic.channel_id]: optimistic,
+    }));
+  }, []);
+
+  // Helper: replace optimistic placeholder with confirmed DB row (deduped by real id)
+  const commitOptimisticMessage = useCallback(
+    (tempId: string, confirmed: ChatMessage) => {
+      setMessagesByChannel((prev) => {
+        const list = prev[confirmed.channel_id] ?? [];
+        const hasRealAlready = list.some((m) => m.id === confirmed.id);
+        let nextList: ChatMessage[];
+        if (hasRealAlready) {
+          // Realtime already inserted the real row; simply drop the temp placeholder
+          nextList = list.filter((m) => m.id !== tempId);
+        } else {
+          const idx = list.findIndex((m) => m.id === tempId);
+          if (idx >= 0) {
+            nextList = [...list];
+            nextList[idx] = confirmed;
+          } else {
+            nextList = [...list, confirmed];
+          }
+        }
+        return {
+          ...prev,
+          [confirmed.channel_id]: nextList,
+        };
+      });
+      setLastMessageByChannel((prev) => ({
+        ...prev,
+        [confirmed.channel_id]: confirmed,
+      }));
+    },
+    []
+  );
+
+  // Helper: roll back optimistic message on failure
+  const rollbackOptimisticMessage = useCallback(
+    (channelId: string, tempId: string) => {
+      setMessagesByChannel((prev) => {
+        const filtered = (prev[channelId] ?? []).filter((m) => m.id !== tempId);
+        setLastMessageByChannel((lastPrev) => {
+          if (lastPrev[channelId]?.id !== tempId) return lastPrev;
+          const nextLast = filtered[filtered.length - 1];
+          const copy = { ...lastPrev };
+          if (nextLast) copy[channelId] = nextLast;
+          else delete copy[channelId];
+          return copy;
+        });
+        return {
+          ...prev,
+          [channelId]: filtered,
+        };
+      });
+    },
+    []
+  );
+
+  // Realtime subscription (zero stale closures; updates BOTH active chat & left sidebar preview)
   useEffect(() => {
     const channel = supabase
       .channel(`chat:${workspaceId}:${currentMember.id}`)
@@ -238,16 +391,51 @@ export function useChatSystem({
           const msg = payload.new as ChatMessage;
           if (!msg?.id) return;
 
+          const isFromMe = msg.sender_member_id === currentMember.id;
+
           setMessagesByChannel((prev) => {
             const existing = prev[msg.channel_id] ?? [];
             if (existing.some((m) => m.id === msg.id)) return prev;
+
+            // If this is our own message arriving via Realtime before insert().select() resolves,
+            // replace the matching optimistic placeholder instead of duplicating
+            if (isFromMe) {
+              const tempIdx = existing.findIndex(
+                (m) =>
+                  m.isOptimistic &&
+                  m.sender_member_id === msg.sender_member_id &&
+                  m.message_type === msg.message_type &&
+                  (msg.message_type === "text"
+                    ? m.content === msg.content
+                    : m.media_name === msg.media_name)
+              );
+              if (tempIdx >= 0) {
+                const replaced = [...existing];
+                replaced[tempIdx] = msg;
+                return {
+                  ...prev,
+                  [msg.channel_id]: replaced,
+                };
+              }
+            }
+
             return {
               ...prev,
               [msg.channel_id]: [...existing, msg],
             };
           });
 
-          const isFromMe = msg.sender_member_id === currentMember.id;
+          // Immediately refresh left-sidebar latest message preview & ordering
+          setLastMessageByChannel((prev) => ({
+            ...prev,
+            [msg.channel_id]: msg,
+          }));
+
+          // If this message belongs to a newly created channel not yet in local list, reload channels
+          if (!channelsRef.current.some((c) => c.id === msg.channel_id)) {
+            void loadChannelsRef.current();
+          }
+
           const isViewingThisChannel =
             drawerOpenRef.current &&
             activeChannelRef.current === msg.channel_id;
@@ -267,20 +455,12 @@ export function useChatSystem({
             const senderName = formatMemberDisplayName(sender, "同事");
             const ch = channelsRef.current.find((c) => c.id === msg.channel_id);
             const channelTitle = ch
-              ? getChannelTitle(
+              ? getChannelTitleFrom(
                   ch,
                   channelMembersRef.current,
                   memberMapRef.current
                 )
               : "新訊息";
-
-            let preview = msg.content;
-            if (msg.message_type === "image") preview = "[圖片訊息]";
-            else if (msg.message_type === "video") preview = "[影片訊息]";
-            else if (msg.message_type === "audio") preview = "[語音訊息]";
-            else if (msg.message_type === "file") {
-              preview = `[檔案] ${msg.media_name || "附件"}`;
-            }
 
             if (!isViewingThisChannel) {
               pushToast({
@@ -289,7 +469,7 @@ export function useChatSystem({
                 channelTitle,
                 senderName,
                 senderColor: sender?.profiles?.avatar_color || "#6366f1",
-                preview,
+                preview: formatMessagePreview(msg),
                 createdAt: Date.now(),
               });
             }
@@ -305,7 +485,7 @@ export function useChatSystem({
           filter: `member_id=eq.${currentMember.id}`,
         },
         () => {
-          void loadChannelsAndUnread();
+          void loadChannelsRef.current();
         }
       )
       .subscribe();
@@ -315,8 +495,7 @@ export function useChatSystem({
     };
   }, [
     currentMember.id,
-    getChannelTitle,
-    loadChannelsAndUnread,
+    getChannelTitleFrom,
     markChannelRead,
     pushToast,
     supabase,
@@ -327,94 +506,219 @@ export function useChatSystem({
     async (channelId: string, content: string) => {
       const trimmed = content.trim();
       if (!trimmed) return;
-      const { error } = await supabase.from("messages").insert({
+
+      const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const optimistic: ChatMessage = {
+        id: tempId,
         workspace_id: workspaceId,
         channel_id: channelId,
         sender_member_id: currentMember.id,
         message_type: "text",
         content: trimmed,
-      });
-      if (error) throw error;
-      void markChannelRead(channelId);
+        media_url: null,
+        media_path: null,
+        media_name: null,
+        media_size: null,
+        media_mime: null,
+        audio_duration_sec: null,
+        created_at: new Date().toISOString(),
+        isOptimistic: true,
+      };
+
+      addOptimisticMessage(optimistic);
+
+      try {
+        const { data, error } = await supabase
+          .from("messages")
+          .insert({
+            workspace_id: workspaceId,
+            channel_id: channelId,
+            sender_member_id: currentMember.id,
+            message_type: "text",
+            content: trimmed,
+          })
+          .select("*")
+          .single();
+
+        if (error) throw error;
+        commitOptimisticMessage(tempId, data as ChatMessage);
+        void markChannelRead(channelId);
+      } catch (err) {
+        rollbackOptimisticMessage(channelId, tempId);
+        throw err;
+      }
     },
-    [currentMember.id, markChannelRead, supabase, workspaceId]
+    [
+      addOptimisticMessage,
+      commitOptimisticMessage,
+      currentMember.id,
+      markChannelRead,
+      rollbackOptimisticMessage,
+      supabase,
+      workspaceId,
+    ]
   );
 
   const sendMediaFile = useCallback(
     async (channelId: string, file: File) => {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const storagePath = `${workspaceId}/${channelId}/${Date.now()}-${safeName}`;
-
-      const { error: uploadErr } = await supabase.storage
-        .from("chat-media")
-        .upload(storagePath, file, {
-          contentType: file.type || "application/octet-stream",
-          upsert: false,
-        });
-      if (uploadErr) throw uploadErr;
-
-      const { data: pubData } = supabase.storage
-        .from("chat-media")
-        .getPublicUrl(storagePath);
-
       let msgType: MessageType = "file";
       if (file.type.startsWith("image/")) msgType = "image";
       else if (file.type.startsWith("video/")) msgType = "video";
       else if (file.type.startsWith("audio/")) msgType = "audio";
 
-      const { error: insertErr } = await supabase.from("messages").insert({
+      const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const localPreviewUrl = URL.createObjectURL(file);
+
+      const optimistic: ChatMessage = {
+        id: tempId,
         workspace_id: workspaceId,
         channel_id: channelId,
         sender_member_id: currentMember.id,
         message_type: msgType,
         content: "",
-        media_url: pubData.publicUrl,
-        media_path: storagePath,
+        media_url: localPreviewUrl,
+        media_path: null,
         media_name: file.name,
         media_size: file.size,
         media_mime: file.type || "application/octet-stream",
-      });
-      if (insertErr) throw insertErr;
-      void markChannelRead(channelId);
+        audio_duration_sec: null,
+        created_at: new Date().toISOString(),
+        isOptimistic: true,
+      };
+
+      addOptimisticMessage(optimistic);
+
+      try {
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const storagePath = `${workspaceId}/${channelId}/${Date.now()}-${safeName}`;
+
+        const { error: uploadErr } = await supabase.storage
+          .from("chat-media")
+          .upload(storagePath, file, {
+            contentType: file.type || "application/octet-stream",
+            upsert: false,
+          });
+        if (uploadErr) throw uploadErr;
+
+        const { data: pubData } = supabase.storage
+          .from("chat-media")
+          .getPublicUrl(storagePath);
+
+        const { data, error: insertErr } = await supabase
+          .from("messages")
+          .insert({
+            workspace_id: workspaceId,
+            channel_id: channelId,
+            sender_member_id: currentMember.id,
+            message_type: msgType,
+            content: "",
+            media_url: pubData.publicUrl,
+            media_path: storagePath,
+            media_name: file.name,
+            media_size: file.size,
+            media_mime: file.type || "application/octet-stream",
+          })
+          .select("*")
+          .single();
+
+        if (insertErr) throw insertErr;
+        commitOptimisticMessage(tempId, data as ChatMessage);
+        void markChannelRead(channelId);
+      } catch (err) {
+        rollbackOptimisticMessage(channelId, tempId);
+        throw err;
+      } finally {
+        URL.revokeObjectURL(localPreviewUrl);
+      }
     },
-    [currentMember.id, markChannelRead, supabase, workspaceId]
+    [
+      addOptimisticMessage,
+      commitOptimisticMessage,
+      currentMember.id,
+      markChannelRead,
+      rollbackOptimisticMessage,
+      supabase,
+      workspaceId,
+    ]
   );
 
   const sendVoiceMessage = useCallback(
     async (channelId: string, blob: Blob, durationSec: number) => {
       const ext = blob.type.includes("mp4") ? "m4a" : "webm";
       const fileName = `voice-${Date.now()}.${ext}`;
-      const storagePath = `${workspaceId}/${channelId}/${fileName}`;
+      const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const localPreviewUrl = URL.createObjectURL(blob);
 
-      const { error: uploadErr } = await supabase.storage
-        .from("chat-media")
-        .upload(storagePath, blob, {
-          contentType: blob.type || "audio/webm",
-          upsert: false,
-        });
-      if (uploadErr) throw uploadErr;
-
-      const { data: pubData } = supabase.storage
-        .from("chat-media")
-        .getPublicUrl(storagePath);
-
-      const { error: insertErr } = await supabase.from("messages").insert({
+      const optimistic: ChatMessage = {
+        id: tempId,
         workspace_id: workspaceId,
         channel_id: channelId,
         sender_member_id: currentMember.id,
         message_type: "audio",
         content: "",
-        media_url: pubData.publicUrl,
-        media_path: storagePath,
+        media_url: localPreviewUrl,
+        media_path: null,
         media_name: fileName,
         media_size: blob.size,
         media_mime: blob.type || "audio/webm",
         audio_duration_sec: Number(durationSec.toFixed(2)),
-      });
-      if (insertErr) throw insertErr;
-      void markChannelRead(channelId);
+        created_at: new Date().toISOString(),
+        isOptimistic: true,
+      };
+
+      addOptimisticMessage(optimistic);
+
+      try {
+        const storagePath = `${workspaceId}/${channelId}/${fileName}`;
+        const { error: uploadErr } = await supabase.storage
+          .from("chat-media")
+          .upload(storagePath, blob, {
+            contentType: blob.type || "audio/webm",
+            upsert: false,
+          });
+        if (uploadErr) throw uploadErr;
+
+        const { data: pubData } = supabase.storage
+          .from("chat-media")
+          .getPublicUrl(storagePath);
+
+        const { data, error: insertErr } = await supabase
+          .from("messages")
+          .insert({
+            workspace_id: workspaceId,
+            channel_id: channelId,
+            sender_member_id: currentMember.id,
+            message_type: "audio",
+            content: "",
+            media_url: pubData.publicUrl,
+            media_path: storagePath,
+            media_name: fileName,
+            media_size: blob.size,
+            media_mime: blob.type || "audio/webm",
+            audio_duration_sec: Number(durationSec.toFixed(2)),
+          })
+          .select("*")
+          .single();
+
+        if (insertErr) throw insertErr;
+        commitOptimisticMessage(tempId, data as ChatMessage);
+        void markChannelRead(channelId);
+      } catch (err) {
+        rollbackOptimisticMessage(channelId, tempId);
+        throw err;
+      } finally {
+        URL.revokeObjectURL(localPreviewUrl);
+      }
     },
-    [currentMember.id, markChannelRead, supabase, workspaceId]
+    [
+      addOptimisticMessage,
+      commitOptimisticMessage,
+      currentMember.id,
+      markChannelRead,
+      rollbackOptimisticMessage,
+      supabase,
+      workspaceId,
+    ]
   );
 
   const openOrCreateDM = useCallback(
@@ -451,6 +755,19 @@ export function useChatSystem({
     [loadChannelsAndUnread, setActiveChannelId, supabase, workspaceId]
   );
 
+  // Sort channels newest-message-first for the Desktop LINE left sidebar
+  const sortedChannels = useMemo(() => {
+    return [...channels].sort((a, b) => {
+      const timeA = new Date(
+        lastMessageByChannel[a.id]?.created_at ?? a.created_at
+      ).getTime();
+      const timeB = new Date(
+        lastMessageByChannel[b.id]?.created_at ?? b.created_at
+      ).getTime();
+      return timeB - timeA;
+    });
+  }, [channels, lastMessageByChannel]);
+
   const totalUnread = useMemo(
     () => Object.values(unreadCounts).reduce((sum, n) => sum + n, 0),
     [unreadCounts]
@@ -461,16 +778,19 @@ export function useChatSystem({
     : [];
 
   return {
-    channels,
+    channels: sortedChannels,
     channelMembers,
     activeMessages,
+    lastMessageByChannel,
     unreadCounts,
     totalUnread,
     toasts,
     loadingChannels,
     loadingMessages,
     getChannelTitle: (ch: ChatChannel) =>
-      getChannelTitle(ch, channelMembers, memberMap),
+      getChannelTitleFrom(ch, channelMembers, memberMap),
+    getDirectPeerMember: (ch: ChatChannel) =>
+      getDirectPeerMemberFrom(ch, channelMembers, memberMap),
     sendTextMessage,
     sendMediaFile,
     sendVoiceMessage,

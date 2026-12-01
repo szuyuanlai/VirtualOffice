@@ -13,6 +13,8 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 interface UseOfficePresenceParams {
   workspaceId: string;
   currentMember: WorkspaceMember;
+  authAvatarUrl?: string | null;
+  outfitColor: string;
   isClockedIn: boolean;
   position: [number, number];
   zone: OfficeZone;
@@ -25,6 +27,8 @@ interface UseOfficePresenceParams {
 export function useOfficePresence({
   workspaceId,
   currentMember,
+  authAvatarUrl = null,
+  outfitColor,
   isClockedIn,
   position,
   zone,
@@ -53,8 +57,10 @@ export function useOfficePresence({
       memberId: currentMember.id,
       userId: currentMember.user_id,
       displayName: currentMember.display_name,
-      avatarUrl: currentMember.profiles?.avatar_url ?? null,
+      avatarUrl: currentMember.profiles?.avatar_url ?? authAvatarUrl ?? null,
       avatarColor: currentMember.profiles?.avatar_color ?? "#6366f1",
+      outfitColor: outfitColor || currentMember.outfit_color || "#3b82f6",
+      jobTitle: currentMember.job_title ?? "",
       role: currentMember.role,
       seatId: currentMember.seat_id,
       x: Number(position[0].toFixed(2)),
@@ -68,9 +74,12 @@ export function useOfficePresence({
       updatedAt: Date.now(),
     };
   }, [
+    authAvatarUrl,
     computeStatus,
     currentMember.display_name,
     currentMember.id,
+    currentMember.job_title,
+    currentMember.outfit_color,
     currentMember.profiles?.avatar_color,
     currentMember.profiles?.avatar_url,
     currentMember.role,
@@ -79,6 +88,7 @@ export function useOfficePresence({
     inMeetingAudio,
     isDnd,
     isSharingScreen,
+    outfitColor,
     position,
     statusNote,
     zone,

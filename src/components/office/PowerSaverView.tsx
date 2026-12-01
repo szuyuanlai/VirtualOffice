@@ -317,7 +317,7 @@ export function PowerSaverView({
                           {isSelf ? " (我)" : ""}
                         </span>
                         <span className="text-[10px] text-slate-500">
-                          {formatRoleLabel(peer.role)}
+                          {member?.job_title?.trim() || formatRoleLabel(peer.role)}
                         </span>
                         {peer.isDnd && (
                           <BellOff className="h-3 w-3 text-red-400" />

@@ -3,24 +3,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   formatMemberDisplayName,
+  formatRoleLabel,
   formatSupabaseError,
+  formatTimeShort,
   getStatusIndicator,
 } from "@/lib/format";
+import { formatMessagePreview } from "@/hooks/useChatSystem";
+import { UserAvatar } from "@/components/common/UserAvatar";
 import type {
   ChatChannel,
   ChatMessage,
+  PresenceUserState,
   WorkspaceMember,
 } from "@/types/database";
 import { MessageBubble } from "./MessageBubble";
 import { VoiceRecorderButton } from "./VoiceRecorderButton";
 import {
+  CheckSquare,
   Hash,
   Loader2,
-  MessageSquarePlus,
   Paperclip,
-  Plus,
+  Search,
   Send,
   Smartphone,
+  Square,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
@@ -30,10 +37,13 @@ interface VirtualPhoneDrawerProps {
   onClose: () => void;
   currentMember: WorkspaceMember;
   allMembers: WorkspaceMember[];
+  peers: Record<string, PresenceUserState>;
   channels: ChatChannel[];
   activeChannelId: string | null;
   onSelectChannel: (id: string) => void;
   getChannelTitle: (ch: ChatChannel) => string;
+  getDirectPeerMember: (ch: ChatChannel) => WorkspaceMember | null;
+  lastMessageByChannel: Record<string, ChatMessage>;
   messages: ChatMessage[];
   unreadCounts: Record<string, number>;
   loadingChannels: boolean;
@@ -54,10 +64,13 @@ export function VirtualPhoneDrawer({
   onClose,
   currentMember,
   allMembers,
+  peers,
   channels,
   activeChannelId,
   onSelectChannel,
   getChannelTitle,
+  getDirectPeerMember,
+  lastMessageByChannel,
   messages,
   unreadCounts,
   loadingChannels,
@@ -71,11 +84,20 @@ export function VirtualPhoneDrawer({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
-  const [modalMode, setModalMode] = useState<"none" | "dm" | "group">("none");
+
+  // Completely separated action modes: "dm" (1-on-1 direct picker) vs "group" (multi-select form)
+  const [actionModal, setActionModal] = useState<"none" | "dm" | "group">(
+    "none"
+  );
+  const [dmSearch, setDmSearch] = useState("");
+  const [openingDmId, setOpeningDmId] = useState<string | null>(null);
+
   const [groupName, setGroupName] = useState("");
   const [selectedGroupMembers, setSelectedGroupMembers] = useState<string[]>(
     []
   );
+  const [creatingGroup, setCreatingGroup] = useState(false);
+
   const [lightboxImage, setLightboxImage] = useState<{
     url: string;
     name?: string | null;
@@ -98,18 +120,24 @@ export function VirtualPhoneDrawer({
     [allMembers, currentMember.id]
   );
 
-  const groupChannels = useMemo(
-    () => channels.filter((c) => c.type === "group"),
-    [channels]
-  );
-  const directChannels = useMemo(
-    () => channels.filter((c) => c.type === "direct"),
-    [channels]
-  );
+  const filteredDmColleagues = useMemo(() => {
+    const q = dmSearch.trim().toLowerCase();
+    if (!q) return activeColleagues;
+    return activeColleagues.filter(
+      (col) =>
+        col.display_name.toLowerCase().includes(q) ||
+        (col.job_title ?? "").toLowerCase().includes(q)
+    );
+  }, [activeColleagues, dmSearch]);
 
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === activeChannelId) ?? null,
     [channels, activeChannelId]
+  );
+
+  const activeDirectPeer = useMemo(
+    () => (activeChannel ? getDirectPeerMember(activeChannel) : null),
+    [activeChannel, getDirectPeerMember]
   );
 
   useEffect(() => {
@@ -125,12 +153,13 @@ export function VirtualPhoneDrawer({
     if (!activeChannelId || !text.trim() || sending) return;
     setSending(true);
     setError(null);
+    const payload = text;
+    setText("");
     try {
-      const payload = text;
-      setText("");
       await onSendText(activeChannelId, payload);
     } catch (err) {
-      setError(formatSupabaseError(err, "傳送失敗"));
+      setText(payload);
+      setError(formatSupabaseError(err, "傳送訊息失敗"));
     } finally {
       setSending(false);
     }
@@ -151,319 +180,613 @@ export function VirtualPhoneDrawer({
     }
   }
 
+  async function handleDirectClick(colleagueId: string) {
+    setOpeningDmId(colleagueId);
+    setError(null);
+    try {
+      await onOpenDM(colleagueId);
+      setActionModal("none");
+      setDmSearch("");
+    } catch (err) {
+      setError(formatSupabaseError(err, "開啟私訊失敗"));
+    } finally {
+      setOpeningDmId(null);
+    }
+  }
+
   async function handleCreateGroupSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!groupName.trim()) return;
+    if (!groupName.trim() || creatingGroup) return;
+    setCreatingGroup(true);
     setError(null);
     try {
       await onCreateGroup(groupName.trim(), selectedGroupMembers);
       setGroupName("");
       setSelectedGroupMembers([]);
-      setModalMode("none");
+      setActionModal("none");
     } catch (err) {
       setError(formatSupabaseError(err, "建立群組失敗"));
+    } finally {
+      setCreatingGroup(false);
     }
   }
 
+  function toggleGroupMember(memberId: string) {
+    setSelectedGroupMembers((prev) =>
+      prev.includes(memberId)
+        ? prev.filter((id) => id !== memberId)
+        : [...prev, memberId]
+    );
+  }
+
+  const activePeerPresence = activeDirectPeer
+    ? peers[activeDirectPeer.id]
+    : undefined;
+  const activePeerStatusDot = activeDirectPeer
+    ? activePeerPresence
+      ? getStatusIndicator(
+          activePeerPresence.isDnd,
+          activePeerPresence.statusNote
+        ).dotClass
+      : "bg-slate-600"
+    : undefined;
+
   return (
     <>
-      <aside className="fixed top-4 right-4 bottom-24 z-30 flex w-[390px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[2rem] border-2 border-slate-700/90 bg-slate-900/95 shadow-2xl backdrop-blur-2xl">
-        {/* Smartphone top notch & header */}
-        <div className="border-b border-slate-800 bg-slate-950/70 px-4 pt-3 pb-3">
-          <div className="mx-auto mb-2.5 h-1 w-14 rounded-full bg-slate-700" />
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
-                <Smartphone className="h-4 w-4" />
-              </div>
-              <div>
-                <h2 className="text-sm font-bold text-white">虛擬手機訊息</h2>
-                <p className="text-[10px] text-slate-400">
-                  1對1私訊 · 群組頻道 · 多媒體與語音
-                </p>
-              </div>
+      <aside className="fixed right-4 bottom-24 z-30 flex h-[620px] max-h-[calc(100vh-7.5rem)] w-[780px] max-w-[95vw] flex-col overflow-hidden rounded-3xl border border-slate-700/90 bg-slate-900/95 shadow-2xl backdrop-blur-2xl">
+        {/* Top Window Bar with Clear Labeled Action Buttons */}
+        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/80 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
+              <Smartphone className="h-4 w-4" />
             </div>
-
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() =>
-                  setModalMode(modalMode === "dm" ? "none" : "dm")
-                }
-                title="開啟 1對1 私訊"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-indigo-300"
-              >
-                <MessageSquarePlus className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setModalMode(modalMode === "group" ? "none" : "group")
-                }
-                title="建立群組頻道"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-indigo-300"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            <div>
+              <h2 className="text-sm font-bold text-white">虛擬手機聊天室</h2>
+              <p className="hidden text-[10px] text-slate-400 sm:block">
+                即時文字、圖片、影片、檔案與語音訊息
+              </p>
             </div>
           </div>
 
-          {/* Horizontal compact channel selector */}
-          <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
-            {loadingChannels ? (
-              <span className="text-xs text-slate-500">載入頻道中...</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setActionModal(actionModal === "dm" ? "none" : "dm");
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                actionModal === "dm"
+                  ? "bg-cyan-600 text-white"
+                  : "border border-slate-700 bg-slate-900 text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300"
+              }`}
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              <span>私訊同事</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setActionModal(actionModal === "group" ? "none" : "group");
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                actionModal === "group"
+                  ? "bg-indigo-600 text-white"
+                  : "border border-slate-700 bg-slate-900 text-slate-200 hover:border-indigo-500/50 hover:text-indigo-300"
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>建立群組</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              title="關閉虛擬手機"
+              className="rounded-xl p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Desktop LINE Two-Column Split Body */}
+        <div className="relative flex min-h-0 flex-1">
+          {/* LEFT COLUMN: Recent Chats List (260px) */}
+          <div className="flex w-[260px] shrink-0 flex-col border-r border-slate-800 bg-slate-950/60">
+            <div className="border-b border-slate-800/80 px-3.5 py-2 text-[11px] font-semibold text-slate-400">
+              最近聊天 ({channels.length})
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {loadingChannels ? (
+                <div className="flex items-center justify-center py-10 text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                </div>
+              ) : channels.length === 0 ? (
+                <p className="px-3 py-8 text-center text-xs text-slate-500">
+                  尚無聊天紀錄，請點擊上方「私訊同事」或「建立群組」開始對話
+                </p>
+              ) : (
+                channels.map((ch) => {
+                  const isActive = ch.id === activeChannelId;
+                  const unread = unreadCounts[ch.id] ?? 0;
+                  const lastMsg = lastMessageByChannel[ch.id];
+                  const peerMember =
+                    ch.type === "direct" ? getDirectPeerMember(ch) : null;
+                  const peerPresence = peerMember
+                    ? peers[peerMember.id]
+                    : undefined;
+                  const peerStatusDot = peerMember
+                    ? peerPresence
+                      ? getStatusIndicator(
+                          peerPresence.isDnd,
+                          peerPresence.statusNote
+                        ).dotClass
+                      : "bg-slate-600"
+                    : undefined;
+
+                  const title =
+                    ch.type === "group"
+                      ? ch.name || "群組頻道"
+                      : getChannelTitle(ch);
+                  const preview = formatMessagePreview(lastMsg);
+                  const lastTime = lastMsg
+                    ? formatTimeShort(lastMsg.created_at)
+                    : "";
+
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => {
+                        setActionModal("none");
+                        onSelectChannel(ch.id);
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2.5 text-left transition ${
+                        isActive
+                          ? "bg-indigo-600/25 ring-1 ring-indigo-500/40"
+                          : "hover:bg-slate-800/70"
+                      }`}
+                    >
+                      {/* Avatar: Google Avatar + status dot for DM, # icon for Group */}
+                      {ch.type === "direct" && peerMember ? (
+                        <UserAvatar
+                          name={peerMember.display_name}
+                          avatarUrl={
+                            peerPresence?.avatarUrl ||
+                            peerMember.profiles?.avatar_url
+                          }
+                          avatarColor={peerMember.profiles?.avatar_color}
+                          sizeClass="h-10 w-10"
+                          textClass="text-xs"
+                          statusDotClass={peerStatusDot}
+                        />
+                      ) : (
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
+                          <Hash className="h-4 w-4" />
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className={`truncate text-xs font-semibold ${
+                              isActive ? "text-white" : "text-slate-100"
+                            }`}
+                          >
+                            {title}
+                          </span>
+                          {lastTime && (
+                            <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                              {lastTime}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-1.5">
+                          <span className="truncate text-[11px] text-slate-400">
+                            {preview}
+                          </span>
+                          {unread > 0 && (
+                            <span className="flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                              {unread > 99 ? "99+" : unread}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* RIGHT COLUMN: Main Conversation View OR Dedicated DM/Group Panel */}
+          <div className="flex min-w-0 flex-1 flex-col bg-slate-900/50">
+            {actionModal === "dm" ? (
+              /* MODE 1: Dedicated 1-on-1 Direct Message Picker (Click-to-chat, NO group inputs or checkboxes) */
+              <div className="flex flex-1 flex-col overflow-hidden p-5">
+                <div className="mb-3 flex items-center justify-between">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-white">
+                      <UserPlus className="h-4 w-4 text-cyan-400" />
+                      私訊同事（點擊即可立即開始 1 對 1 對話）
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      選擇任一位同仁立即開啟專屬私人聊天視窗
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActionModal("none")}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="relative mb-3">
+                  <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-500" />
+                  <input
+                    type="text"
+                    value={dmSearch}
+                    onChange={(e) => setDmSearch(e.target.value)}
+                    placeholder="搜尋同事姓名或職稱..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 py-2 pr-3 pl-9 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                </div>
+
+                {error && (
+                  <div className="mb-3 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                    {error}
+                  </div>
+                )}
+
+                <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
+                  {filteredDmColleagues.length === 0 ? (
+                    <p className="py-12 text-center text-xs text-slate-500">
+                      找不到符合條件的在職同事
+                    </p>
+                  ) : (
+                    filteredDmColleagues.map((col) => {
+                      const p = peers[col.id];
+                      const statusDot = p
+                        ? getStatusIndicator(p.isDnd, p.statusNote).dotClass
+                        : "bg-slate-600";
+                      const isOpening = openingDmId === col.id;
+
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          disabled={Boolean(openingDmId)}
+                          onClick={() => void handleDirectClick(col.id)}
+                          className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 text-left transition hover:border-cyan-500/50 hover:bg-slate-800/70 disabled:opacity-60"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <UserAvatar
+                              name={col.display_name}
+                              avatarUrl={
+                                p?.avatarUrl || col.profiles?.avatar_url
+                              }
+                              avatarColor={col.profiles?.avatar_color}
+                              sizeClass="h-9 w-9"
+                              textClass="text-xs"
+                              statusDotClass={statusDot}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-semibold text-white">
+                                  {formatMemberDisplayName(col)}
+                                </span>
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                  {formatRoleLabel(col.role)}
+                                </span>
+                                {col.job_title?.trim() && (
+                                  <span className="truncate rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                                    {col.job_title}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                                {p
+                                  ? p.statusNote || "在線工作中"
+                                  : "目前離線 · 仍可留言"}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span className="shrink-0 rounded-lg bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300">
+                            {isOpening ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              "開始聊天"
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : actionModal === "group" ? (
+              /* MODE 2: Dedicated Group Creation Form (Group Name Input + Multi-Select Checkboxes + Count) */
+              <form
+                onSubmit={handleCreateGroupSubmit}
+                className="flex flex-1 flex-col overflow-hidden p-5"
+              >
+                <div className="mb-4 flex items-center justify-between">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-white">
+                      <Users className="h-4 w-4 text-indigo-400" />
+                      建立新群組頻道
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      輸入群組名稱並勾選要邀請加入的團隊成員
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActionModal("none")}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="mb-3">
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                    群組名稱 <span className="text-rose-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={40}
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value)}
+                    placeholder="例如：專案討論組、前端開發群"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-300">
+                    勾選群組成員
+                  </span>
+                  <span className="rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-300">
+                    已選擇 {selectedGroupMembers.length} 人
+                  </span>
+                </div>
+
+                {error && (
+                  <div className="mb-3 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                    {error}
+                  </div>
+                )}
+
+                <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
+                  {activeColleagues.length === 0 ? (
+                    <p className="py-10 text-center text-xs text-slate-500">
+                      目前尚無其他在職員工可加入
+                    </p>
+                  ) : (
+                    activeColleagues.map((col) => {
+                      const checked = selectedGroupMembers.includes(col.id);
+                      const p = peers[col.id];
+                      const statusDot = p
+                        ? getStatusIndicator(p.isDnd, p.statusNote).dotClass
+                        : "bg-slate-600";
+
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          onClick={() => toggleGroupMember(col.id)}
+                          className={`flex w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition ${
+                            checked
+                              ? "border-indigo-500/60 bg-indigo-500/15"
+                              : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                          }`}
+                        >
+                          {checked ? (
+                            <CheckSquare className="h-4 w-4 shrink-0 text-indigo-400" />
+                          ) : (
+                            <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                          )}
+                          <UserAvatar
+                            name={col.display_name}
+                            avatarUrl={p?.avatarUrl || col.profiles?.avatar_url}
+                            avatarColor={col.profiles?.avatar_color}
+                            sizeClass="h-8 w-8"
+                            textClass="text-xs"
+                            statusDotClass={statusDot}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-white">
+                                {col.display_name}
+                              </span>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                {formatRoleLabel(col.role)}
+                              </span>
+                              {col.job_title?.trim() && (
+                                <span className="truncate text-[10px] text-indigo-300">
+                                  {col.job_title}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="mt-4 flex justify-end gap-2 border-t border-slate-800 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setActionModal("none")}
+                    className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!groupName.trim() || creatingGroup}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {creatingGroup && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    <span>確認建立群組</span>
+                  </button>
+                </div>
+              </form>
             ) : (
+              /* MODE 3: Standard Active Chat Conversation Pane */
               <>
-                {groupChannels.map((ch) => {
-                  const unread = unreadCounts[ch.id] ?? 0;
-                  const active = ch.id === activeChannelId;
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => onSelectChannel(ch.id)}
-                      className={`relative inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
-                        active
-                          ? "bg-indigo-600 text-white"
-                          : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
-                      }`}
-                    >
-                      <Hash className="h-3 w-3 opacity-80" />
-                      <span>{ch.name || "群組"}</span>
-                      {unread > 0 && (
-                        <span className="ml-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
-                          {unread > 99 ? "99+" : unread}
-                        </span>
+                {/* Active Channel Header */}
+                {activeChannel ? (
+                  <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/40 px-4 py-2.5">
+                    <div className="flex items-center gap-2.5">
+                      {activeChannel.type === "direct" && activeDirectPeer ? (
+                        <UserAvatar
+                          name={activeDirectPeer.display_name}
+                          avatarUrl={
+                            activePeerPresence?.avatarUrl ||
+                            activeDirectPeer.profiles?.avatar_url
+                          }
+                          avatarColor={activeDirectPeer.profiles?.avatar_color}
+                          sizeClass="h-8 w-8"
+                          textClass="text-xs"
+                          statusDotClass={activePeerStatusDot}
+                        />
+                      ) : (
+                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
+                          <Hash className="h-4 w-4" />
+                        </div>
                       )}
-                    </button>
-                  );
-                })}
-                {directChannels.map((ch) => {
-                  const unread = unreadCounts[ch.id] ?? 0;
-                  const active = ch.id === activeChannelId;
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => onSelectChannel(ch.id)}
-                      className={`relative inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
-                        active
-                          ? "bg-cyan-600 text-white"
-                          : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
-                      }`}
+                      <div>
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                          <span>{getChannelTitle(activeChannel)}</span>
+                          {activeDirectPeer?.job_title?.trim() && (
+                            <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                              {activeDirectPeer.job_title}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {activeChannel.type === "group"
+                            ? "群組頻道"
+                            : activePeerPresence
+                            ? activePeerPresence.statusNote || "在線工作中"
+                            : activeDirectPeer?.status === "removed"
+                            ? "已離職成員（保留歷史對話）"
+                            : "離線"}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="border-b border-slate-800 px-4 py-3 text-xs text-slate-400">
+                    請從左側選擇聊天室
+                  </div>
+                )}
+
+                {error && (
+                  <div className="bg-rose-500/15 px-4 py-2 text-xs text-rose-200">
+                    {error}
+                  </div>
+                )}
+
+                {/* Message Feed */}
+                <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+                  {loadingMessages ? (
+                    <div className="flex justify-center py-12 text-slate-400">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    </div>
+                  ) : messages.length === 0 ? (
+                    <div className="py-16 text-center text-xs text-slate-500">
+                      尚無對話紀錄，發送文字、圖片、影片、檔案或語音開始交流！
+                    </div>
+                  ) : (
+                    messages.map((msg) => {
+                      const sender = memberMap.get(msg.sender_member_id);
+                      const senderPeer = peers[msg.sender_member_id];
+                      return (
+                        <MessageBubble
+                          key={msg.id}
+                          message={msg}
+                          sender={sender}
+                          senderAvatarUrl={
+                            senderPeer?.avatarUrl ||
+                            sender?.profiles?.avatar_url
+                          }
+                          isMine={msg.sender_member_id === currentMember.id}
+                          onPreviewImage={(url, name) =>
+                            setLightboxImage({ url, name })
+                          }
+                        />
+                      );
+                    })
+                  )}
+                  <div ref={feedEndRef} />
+                </div>
+
+                {/* Bottom Composer */}
+                <div className="border-t border-slate-800 bg-slate-950/85 p-3">
+                  <form
+                    onSubmit={handleSubmitText}
+                    className="flex items-center gap-2"
+                  >
+                    <label
+                      title="上傳圖片、影片或一般檔案"
+                      className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-indigo-500/50 hover:text-indigo-300"
                     >
-                      <span>{getChannelTitle(ch)}</span>
-                      {unread > 0 && (
-                        <span className="ml-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
-                          {unread > 99 ? "99+" : unread}
-                        </span>
+                      {uploadingMedia ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                      ) : (
+                        <Paperclip className="h-4 w-4" />
                       )}
+                      <input
+                        type="file"
+                        className="hidden"
+                        disabled={!activeChannelId || uploadingMedia}
+                        onChange={handleFileSelect}
+                      />
+                    </label>
+
+                    <VoiceRecorderButton
+                      disabled={!activeChannelId}
+                      onRecorded={async (blob, dur) => {
+                        if (!activeChannelId) return;
+                        await onSendVoice(activeChannelId, blob, dur);
+                      }}
+                    />
+
+                    <input
+                      type="text"
+                      value={text}
+                      disabled={!activeChannelId}
+                      onChange={(e) => setText(e.target.value)}
+                      placeholder="輸入訊息並按 Enter 傳送..."
+                      className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={!activeChannelId || !text.trim() || sending}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white transition hover:bg-indigo-500 disabled:opacity-45"
+                    >
+                      <Send className="h-4 w-4" />
                     </button>
-                  );
-                })}
+                  </form>
+                </div>
               </>
             )}
           </div>
-        </div>
-
-        {/* Inline DM / Group Creation Popout */}
-        {modalMode === "dm" && (
-          <div className="border-b border-slate-800 bg-slate-950/95 p-3">
-            <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-200">
-              <span>選擇同事開啟 1對1 私訊</span>
-              <button
-                type="button"
-                onClick={() => setModalMode("none")}
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {activeColleagues.length === 0 ? (
-              <p className="text-xs text-slate-500">目前沒有其他在職同事</p>
-            ) : (
-              <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-                {activeColleagues.map((col) => {
-                  const colDot = getStatusIndicator(
-                    col.is_dnd,
-                    col.status_note
-                  ).dotClass;
-                  return (
-                    <button
-                      key={col.id}
-                      type="button"
-                      onClick={async () => {
-                        await onOpenDM(col.id);
-                        setModalMode("none");
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-indigo-500"
-                    >
-                      <span className={`h-2 w-2 rounded-full ${colDot}`} />
-                      {formatMemberDisplayName(col)}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {modalMode === "group" && (
-          <form
-            onSubmit={handleCreateGroupSubmit}
-            className="space-y-2.5 border-b border-slate-800 bg-slate-950/95 p-3"
-          >
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
-              <span className="inline-flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5 text-indigo-400" />
-                建立新群組頻道
-              </span>
-              <button
-                type="button"
-                onClick={() => setModalMode("none")}
-                className="text-slate-400 hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <input
-              type="text"
-              required
-              value={groupName}
-              onChange={(e) => setGroupName(e.target.value)}
-              placeholder="群組名稱（例如：前端技術組）"
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
-            <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
-              {activeColleagues.map((col) => {
-                const picked = selectedGroupMembers.includes(col.id);
-                return (
-                  <button
-                    key={col.id}
-                    type="button"
-                    onClick={() =>
-                      setSelectedGroupMembers((prev) =>
-                        picked
-                          ? prev.filter((id) => id !== col.id)
-                          : [...prev, col.id]
-                      )
-                    }
-                    className={`rounded-lg border px-2 py-1 text-[11px] transition ${
-                      picked
-                        ? "border-indigo-400 bg-indigo-500/25 text-white"
-                        : "border-slate-700 bg-slate-900 text-slate-400"
-                    }`}
-                  >
-                    {col.display_name}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-indigo-600 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
-            >
-              建立群組
-            </button>
-          </form>
-        )}
-
-        {/* Active channel header strip */}
-        {activeChannel && (
-          <div className="flex items-center justify-between border-b border-slate-800/70 bg-slate-900/70 px-4 py-2 text-xs">
-            <span className="font-semibold text-slate-200">
-              {getChannelTitle(activeChannel)}
-            </span>
-            <span className="text-[10px] text-slate-500">
-              {activeChannel.type === "group" ? "群組頻道" : "1對1 私訊"}
-            </span>
-          </div>
-        )}
-
-        {error && (
-          <div className="bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
-            {error}
-          </div>
-        )}
-
-        {/* Message Feed */}
-        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
-          {loadingMessages ? (
-            <div className="flex justify-center py-10 text-slate-400">
-              <Loader2 className="h-5 w-5 animate-spin" />
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="py-16 text-center text-xs text-slate-500">
-              尚無對話紀錄，發送文字、圖片、影片、檔案或語音開始交流！
-            </div>
-          ) : (
-            messages.map((msg) => (
-              <MessageBubble
-                key={msg.id}
-                message={msg}
-                sender={memberMap.get(msg.sender_member_id)}
-                isMine={msg.sender_member_id === currentMember.id}
-                onPreviewImage={(url, name) => setLightboxImage({ url, name })}
-              />
-            ))
-          )}
-          <div ref={feedEndRef} />
-        </div>
-
-        {/* Composer */}
-        <div className="border-t border-slate-800 bg-slate-950/85 p-3">
-          <form onSubmit={handleSubmitText} className="flex items-center gap-2">
-            {/* Multimedia file upload (Image / Video / File) */}
-            <label
-              title="上傳圖片、影片或一般檔案"
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-indigo-500/50 hover:text-indigo-300"
-            >
-              {uploadingMedia ? (
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-              ) : (
-                <Paperclip className="h-4 w-4" />
-              )}
-              <input
-                type="file"
-                className="hidden"
-                disabled={!activeChannelId || uploadingMedia}
-                onChange={handleFileSelect}
-              />
-            </label>
-
-            {/* Voice message recorder (MediaRecorder API) */}
-            <VoiceRecorderButton
-              disabled={!activeChannelId}
-              onRecorded={async (blob, dur) => {
-                if (!activeChannelId) return;
-                await onSendVoice(activeChannelId, blob, dur);
-              }}
-            />
-
-            <input
-              type="text"
-              value={text}
-              disabled={!activeChannelId}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="輸入訊息..."
-              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
-
-            <button
-              type="submit"
-              disabled={!activeChannelId || !text.trim() || sending}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white transition hover:bg-indigo-500 disabled:opacity-45"
-            >
-              <Send className="h-4 w-4" />
-            </button>
-          </form>
         </div>
       </aside>
 

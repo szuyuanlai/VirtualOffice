@@ -60,9 +60,13 @@ CREATE TABLE IF NOT EXISTS public.workspaces (
   invite_code TEXT NOT NULL UNIQUE,
   created_by UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   max_seats INT NOT NULL DEFAULT 10,
+  poster_url TEXT,
+  whiteboard_text TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.workspaces REPLICA IDENTITY FULL;
 
 -- 2.3 Workspace Secrets (strictly readable ONLY by workspace owner)
 CREATE TABLE IF NOT EXISTS public.workspace_secrets (
@@ -86,6 +90,8 @@ CREATE TABLE IF NOT EXISTS public.workspace_members (
   ),
   manager_id UUID REFERENCES public.workspace_members(id) ON DELETE SET NULL,
   display_name TEXT NOT NULL DEFAULT '新成員',
+  job_title TEXT NOT NULL DEFAULT '',
+  outfit_color TEXT NOT NULL DEFAULT '#3b82f6',
   sticky_note TEXT NOT NULL DEFAULT '',
   status_note TEXT NOT NULL DEFAULT '在線工作中',
   is_dnd BOOLEAN NOT NULL DEFAULT FALSE,
@@ -331,9 +337,10 @@ BEGIN
        OR NEW.status IS DISTINCT FROM OLD.status
        OR NEW.seat_id IS DISTINCT FROM OLD.seat_id
        OR NEW.manager_id IS DISTINCT FROM OLD.manager_id
+       OR NEW.job_title IS DISTINCT FROM OLD.job_title
        OR NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
        OR NEW.user_id IS DISTINCT FROM OLD.user_id THEN
-      RAISE EXCEPTION '權限不足：僅老闆可變更職位、狀態、座位或直屬主管';
+      RAISE EXCEPTION '權限不足：僅老闆可變更職位、自訂職稱、狀態、座位或直屬主管';
     END IF;
   END IF;
 
@@ -933,11 +940,12 @@ BEGIN
 END;
 $$;
 
--- 5.7 Update Role & Direct Manager (Owner Only)
-CREATE OR REPLACE FUNCTION public.update_member_role_and_manager(
+-- 5.7 Update Role, Custom Job Title & Direct Manager with Cycle Guard (Owner Only)
+CREATE OR REPLACE FUNCTION public.update_member_org_profile(
   p_member_id UUID,
   p_role public.member_role,
-  p_manager_id UUID DEFAULT NULL
+  p_manager_id UUID DEFAULT NULL,
+  p_job_title TEXT DEFAULT NULL
 )
 RETURNS VOID
 LANGUAGE plpgsql
@@ -947,6 +955,8 @@ AS $$
 DECLARE
   v_target public.workspace_members%ROWTYPE;
   v_owner_count INT;
+  v_has_cycle BOOLEAN := FALSE;
+  v_clean_manager_id UUID;
 BEGIN
   SELECT * INTO v_target
   FROM public.workspace_members
@@ -957,7 +967,7 @@ BEGIN
   END IF;
 
   IF NOT public.is_workspace_owner(v_target.workspace_id) THEN
-    RAISE EXCEPTION '僅公司老闆可調整職位與直屬主管';
+    RAISE EXCEPTION '僅公司老闆可調整職位、職稱與直屬主管';
   END IF;
 
   IF v_target.role = 'owner' AND p_role <> 'owner' THEN
@@ -971,14 +981,49 @@ BEGIN
     END IF;
   END IF;
 
-  IF p_manager_id = p_member_id THEN
-    RAISE EXCEPTION '不可將員工設為自己的直屬主管';
+  v_clean_manager_id := CASE WHEN p_role = 'owner' THEN NULL ELSE p_manager_id END;
+
+  IF v_clean_manager_id IS NOT NULL THEN
+    IF v_clean_manager_id = p_member_id THEN
+      RAISE EXCEPTION '不可將員工設為自己的直屬主管';
+    END IF;
+
+    WITH RECURSIVE chain AS (
+      SELECT id, manager_id
+      FROM public.workspace_members
+      WHERE id = v_clean_manager_id
+      UNION ALL
+      SELECT wm.id, wm.manager_id
+      FROM public.workspace_members wm
+      INNER JOIN chain c ON wm.id = c.manager_id
+    )
+    SELECT EXISTS (SELECT 1 FROM chain WHERE id = p_member_id) INTO v_has_cycle;
+
+    IF v_has_cycle THEN
+      RAISE EXCEPTION '偵測到循環從屬關係：無法將下屬設為自己的直屬主管';
+    END IF;
   END IF;
 
   UPDATE public.workspace_members
   SET role = p_role,
-      manager_id = CASE WHEN p_role = 'owner' THEN NULL ELSE p_manager_id END
+      manager_id = v_clean_manager_id,
+      job_title = COALESCE(trim(p_job_title), job_title)
   WHERE id = p_member_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.update_member_role_and_manager(
+  p_member_id UUID,
+  p_role public.member_role,
+  p_manager_id UUID DEFAULT NULL
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  PERFORM public.update_member_org_profile(p_member_id, p_role, p_manager_id, NULL);
 END;
 $$;
 
@@ -1331,6 +1376,7 @@ DO $$
 DECLARE
   v_table TEXT;
   v_tables TEXT[] := ARRAY[
+    'workspaces',
     'workspace_members',
     'channels',
     'channel_members',
@@ -1366,6 +1412,11 @@ ON CONFLICT (id) DO NOTHING;
 -- desk-files: private virtual desk file submissions (signed URL download + RLS)
 INSERT INTO storage.buckets (id, name, public, file_size_limit)
 VALUES ('desk-files', 'desk-files', FALSE, 52428800)
+ON CONFLICT (id) DO NOTHING;
+
+-- workspace-assets: public company posters / logos (owner write, public read)
+INSERT INTO storage.buckets (id, name, public, file_size_limit)
+VALUES ('workspace-assets', 'workspace-assets', TRUE, 20971520)
 ON CONFLICT (id) DO NOTHING;
 
 -- Safe UUID parser for Storage RLS policies (never throws on non-UUID folder names)
@@ -1425,6 +1476,44 @@ CREATE POLICY "desk_files_delete_self"
     AND public.try_parse_uuid((storage.foldername(name))[1]) IS NOT NULL
     AND public.try_parse_uuid((storage.foldername(name))[2]) IS NOT NULL
     AND public.try_parse_uuid((storage.foldername(name))[2]) = public.get_my_member_id(public.try_parse_uuid((storage.foldername(name))[1]))
+  );
+
+-- Storage RLS for workspace-assets: path format {workspace_id}/{filename}
+DROP POLICY IF EXISTS "workspace_assets_public_read" ON storage.objects;
+CREATE POLICY "workspace_assets_public_read"
+  ON storage.objects FOR SELECT TO public
+  USING (bucket_id = 'workspace-assets');
+
+DROP POLICY IF EXISTS "workspace_assets_owner_insert" ON storage.objects;
+CREATE POLICY "workspace_assets_owner_insert"
+  ON storage.objects FOR INSERT TO authenticated
+  WITH CHECK (
+    bucket_id = 'workspace-assets'
+    AND public.try_parse_uuid((storage.foldername(name))[1]) IS NOT NULL
+    AND public.is_workspace_owner(public.try_parse_uuid((storage.foldername(name))[1]))
+  );
+
+DROP POLICY IF EXISTS "workspace_assets_owner_update" ON storage.objects;
+CREATE POLICY "workspace_assets_owner_update"
+  ON storage.objects FOR UPDATE TO authenticated
+  USING (
+    bucket_id = 'workspace-assets'
+    AND public.try_parse_uuid((storage.foldername(name))[1]) IS NOT NULL
+    AND public.is_workspace_owner(public.try_parse_uuid((storage.foldername(name))[1]))
+  )
+  WITH CHECK (
+    bucket_id = 'workspace-assets'
+    AND public.try_parse_uuid((storage.foldername(name))[1]) IS NOT NULL
+    AND public.is_workspace_owner(public.try_parse_uuid((storage.foldername(name))[1]))
+  );
+
+DROP POLICY IF EXISTS "workspace_assets_owner_delete" ON storage.objects;
+CREATE POLICY "workspace_assets_owner_delete"
+  ON storage.objects FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'workspace-assets'
+    AND public.try_parse_uuid((storage.foldername(name))[1]) IS NOT NULL
+    AND public.is_workspace_owner(public.try_parse_uuid((storage.foldername(name))[1]))
   );
 
 -- ----------------------------------------------------------------------------

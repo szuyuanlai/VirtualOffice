@@ -10,6 +10,8 @@ import {
   formatRoleLabel,
   formatSupabaseError,
 } from "@/lib/format";
+import { UserAvatar } from "@/components/common/UserAvatar";
+import { getDescendantIds, OrgChartTree } from "./OrgChartTree";
 import type {
   MemberRole,
   SeatId,
@@ -28,10 +30,16 @@ import {
   Crown,
   Eye,
   EyeOff,
+  GitBranch,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
+  PenLine,
   RefreshCw,
+  Save,
   Shield,
+  Trash2,
+  Upload,
   UserCheck,
   UserMinus,
   Users,
@@ -51,6 +59,9 @@ export function AdminDashboard({
   initialMembers,
   initialJoinPassword,
 }: AdminDashboardProps) {
+  const [activeTab, setActiveTab] = useState<"members" | "org" | "wall">(
+    "members"
+  );
   const [members, setMembers] = useState<WorkspaceMember[]>(initialMembers);
   const [joinPassword, setJoinPassword] = useState(initialJoinPassword);
   const [showPassword, setShowPassword] = useState(false);
@@ -62,6 +73,28 @@ export function AdminDashboard({
   );
   const [confirmRemoveTarget, setConfirmRemoveTarget] =
     useState<WorkspaceMember | null>(null);
+
+  // Editable custom job_title drafts keyed by member.id
+  const [jobTitleDrafts, setJobTitleDrafts] = useState<Record<string, string>>(
+    () => {
+      const initial: Record<string, string> = {};
+      initialMembers.forEach((m) => {
+        initial[m.id] = m.job_title ?? "";
+      });
+      return initial;
+    }
+  );
+
+  // North Wall Poster & Whiteboard state
+  const [posterUrl, setPosterUrl] = useState<string>(
+    workspace.poster_url ?? ""
+  );
+  const [uploadingPoster, setUploadingPoster] = useState(false);
+  const [whiteboardText, setWhiteboardText] = useState<string>(
+    workspace.whiteboard_text ?? ""
+  );
+  const [savingWhiteboard, setSavingWhiteboard] = useState(false);
+
   const [banner, setBanner] = useState<{
     type: "success" | "error";
     text: string;
@@ -86,7 +119,17 @@ export function AdminDashboard({
       .eq("workspace_id", workspace.id)
       .order("joined_at", { ascending: true });
     if (!error && data) {
-      setMembers(data as WorkspaceMember[]);
+      const list = data as WorkspaceMember[];
+      setMembers(list);
+      setJobTitleDrafts((prev) => {
+        const next = { ...prev };
+        list.forEach((m) => {
+          if (next[m.id] === undefined) {
+            next[m.id] = m.job_title ?? "";
+          }
+        });
+        return next;
+      });
     }
   }, [supabase, workspace.id]);
 
@@ -138,12 +181,6 @@ export function AdminDashboard({
     });
     return map;
   }, [activeMembers]);
-
-  const managerCandidates = useMemo(
-    () =>
-      activeMembers.filter((m) => m.role === "owner" || m.role === "manager"),
-    [activeMembers]
-  );
 
   async function copyText(text: string, key: string) {
     await navigator.clipboard.writeText(text);
@@ -234,25 +271,119 @@ export function AdminDashboard({
     }
   }
 
-  async function handleRoleAndManagerChange(
+  async function handleOrgProfileChange(
     member: WorkspaceMember,
     newRole: MemberRole,
-    newManagerId: string | null
+    newManagerId: string | null,
+    newJobTitle?: string
   ) {
     setBusyId(member.id);
     try {
-      const { error } = await supabase.rpc("update_member_role_and_manager", {
+      const { error } = await supabase.rpc("update_member_org_profile", {
         p_member_id: member.id,
         p_role: newRole,
         p_manager_id: newRole === "owner" ? null : newManagerId,
+        p_job_title:
+          newJobTitle !== undefined ? newJobTitle.trim() : member.job_title ?? "",
       });
       if (error) throw error;
       await reloadMembers();
-      flashBanner("success", `已更新「${member.display_name}」的職位與直屬主管。`);
+      if (newJobTitle !== undefined) {
+        setJobTitleDrafts((prev) => ({
+          ...prev,
+          [member.id]: newJobTitle.trim(),
+        }));
+      }
+      flashBanner(
+        "success",
+        `已更新「${member.display_name}」的職位、職稱與從屬關係。`
+      );
     } catch (err) {
-      flashBanner("error", formatSupabaseError(err, "更新職位失敗"));
+      flashBanner("error", formatSupabaseError(err, "更新組織設定失敗"));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleUploadPoster(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      flashBanner("error", "請選擇圖片檔案（PNG / JPG / WebP）作為公司海報");
+      e.target.value = "";
+      return;
+    }
+
+    setUploadingPoster(true);
+    try {
+      const ext = file.name.split(".").pop()?.toLowerCase() || "png";
+      const storagePath = `${workspace.id}/poster-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from("workspace-assets")
+        .upload(storagePath, file, {
+          contentType: file.type,
+          upsert: true,
+        });
+      if (upErr) throw upErr;
+
+      const { data: pubData } = supabase.storage
+        .from("workspace-assets")
+        .getPublicUrl(storagePath);
+
+      const nextUrl = pubData.publicUrl;
+      const { error: wsErr } = await supabase
+        .from("workspaces")
+        .update({ poster_url: nextUrl })
+        .eq("id", workspace.id);
+      if (wsErr) throw wsErr;
+
+      setPosterUrl(nextUrl);
+      flashBanner(
+        "success",
+        "公司海報已上傳並即時同步至 3D 辦公室正前方主牆面！"
+      );
+    } catch (err) {
+      flashBanner("error", formatSupabaseError(err, "上傳海報圖片失敗"));
+    } finally {
+      setUploadingPoster(false);
+      e.target.value = "";
+    }
+  }
+
+  async function handleClearPoster() {
+    setUploadingPoster(true);
+    try {
+      const { error } = await supabase
+        .from("workspaces")
+        .update({ poster_url: null })
+        .eq("id", workspace.id);
+      if (error) throw error;
+      setPosterUrl("");
+      flashBanner("success", "已恢復為預設公司歡迎視覺海報。");
+    } catch (err) {
+      flashBanner("error", formatSupabaseError(err, "移除海報失敗"));
+    } finally {
+      setUploadingPoster(false);
+    }
+  }
+
+  async function handleSaveWhiteboard(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingWhiteboard(true);
+    try {
+      const { error } = await supabase
+        .from("workspaces")
+        .update({ whiteboard_text: whiteboardText })
+        .eq("id", workspace.id);
+      if (error) throw error;
+      flashBanner(
+        "success",
+        "白板公告已更新，全體在線成員的 3D 辦公室白板將即時刷新！"
+      );
+    } catch (err) {
+      flashBanner("error", formatSupabaseError(err, "儲存白板公告失敗"));
+    } finally {
+      setSavingWhiteboard(false);
     }
   }
 
@@ -266,7 +397,6 @@ export function AdminDashboard({
       });
       if (error) throw error;
 
-      // Broadcast instant force_disconnect over Realtime control channel
       const ctrlChannel = supabase.channel(`workspace:${workspace.id}:control`);
       await ctrlChannel.subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
@@ -307,7 +437,7 @@ export function AdminDashboard({
     <div className="min-h-screen bg-slate-950 text-slate-100">
       {/* Top Navigation */}
       <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div className="flex items-center gap-4">
             <Link
               href="/office"
@@ -325,26 +455,54 @@ export function AdminDashboard({
                   老闆管理後台 — {workspace.name}
                 </h1>
                 <p className="text-xs text-slate-400">
-                  成員審核、職位與直屬主管、10 席動態座位配置、軟離職與密碼管理
+                  成員審核、職稱與組織關係樹、動態座位、3D 主牆面海報與公告白板
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="hidden items-center gap-3 text-xs text-slate-400 sm:flex">
-            <span className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1">
-              在職員工：<strong className="text-white">{activeMembers.length}</strong>
-            </span>
-            <span className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1">
-              待審核：
-              <strong
-                className={
-                  pendingMembers.length > 0 ? "text-amber-400" : "text-white"
-                }
-              >
-                {pendingMembers.length}
-              </strong>
-            </span>
+          <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setActiveTab("members")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 font-semibold transition ${
+                activeTab === "members"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              員工與座位 ({activeMembers.length})
+              {pendingMembers.length > 0 && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                  {pendingMembers.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("org")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 font-semibold transition ${
+                activeTab === "org"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              組織從屬關係樹
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("wall")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 font-semibold transition ${
+                activeTab === "wall"
+                  ? "bg-indigo-600 text-white"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5" />
+              牆面與公告管理
+            </button>
           </div>
         </div>
       </header>
@@ -369,502 +527,704 @@ export function AdminDashboard({
           </div>
         )}
 
-        {/* Section 1: Company Invite Credentials & One-Click Reset */}
-        <section className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
-            <div className="mb-2 flex items-center gap-2 text-xs font-medium text-slate-400">
-              <Building2 className="h-4 w-4 text-indigo-400" />
-              公司代碼 (invite_code)
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-xl font-bold tracking-wider text-indigo-300">
-                {workspace.invite_code}
-              </span>
-              <button
-                type="button"
-                onClick={() => copyText(workspace.invite_code, "code")}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-              >
-                {copiedKey === "code" ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+        {activeTab === "org" ? (
+          <OrgChartTree
+            activeMembers={activeMembers}
+            busyId={busyId}
+            onChangeManager={async (member, newManagerId) => {
+              await handleOrgProfileChange(member, member.role, newManagerId);
+            }}
+          />
+        ) : activeTab === "wall" ? (
+          /* TAB 3: Wall Poster & Whiteboard Management */
+          <div className="grid gap-6 lg:grid-cols-2">
+            {/* Left: Company Poster / Logo Frame Upload */}
+            <section className="flex flex-col rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                    <ImageIcon className="h-5 w-5 text-indigo-400" />
+                    左牆面：公司海報／Logo 展示框
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-400">
+                    建議比例 16:8 或 16:9 橫式高解析圖片，上傳後會自動貼合於 3D 辦公室北側主牆左半邊。
+                  </p>
+                </div>
+              </div>
+
+              <div className="relative mb-4 flex aspect-[16/8.5] w-full items-center justify-center overflow-hidden rounded-2xl border border-slate-700 bg-slate-950">
+                {posterUrl ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={posterUrl}
+                    alt="公司海報預覽"
+                    crossOrigin="anonymous"
+                    className="h-full w-full object-cover"
+                  />
                 ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                複製
-              </button>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 md:col-span-2">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
-                <KeyRound className="h-4 w-4 text-amber-400" />
-                公司加入密碼 (join_password — 僅老闆可見)
-              </div>
-              <button
-                type="button"
-                onClick={handleResetPassword}
-                disabled={resettingPw}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${resettingPw ? "animate-spin" : ""}`}
-                />
-                一鍵重設加入密碼
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="font-mono text-xl font-bold tracking-wider text-amber-300">
-                {showPassword ? joinPassword : "••••••••"}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                  {showPassword ? "隱藏" : "顯示"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => copyText(joinPassword, "pw")}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-                >
-                  {copiedKey === "pw" ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  複製密碼
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Section 2: Pending Approval Queue */}
-        <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <Clock className="h-5 w-5 text-amber-400" />
-              <h2 className="text-lg font-bold text-white">
-                待審核加入申請 ({pendingMembers.length})
-              </h2>
-            </div>
-            <span className="text-xs text-slate-400">
-              核准後自動進入共享流動工位區（Lounge）並加入 # 公司大廳
-            </span>
-          </div>
-
-          {pendingMembers.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-800 py-8 text-center text-sm text-slate-500">
-              目前沒有等待審核的成員申請
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {pendingMembers.map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between gap-4 rounded-2xl border border-amber-500/20 bg-amber-500/5 p-4"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-semibold text-white">
-                      {m.display_name}
-                    </div>
-                    <div className="truncate text-xs text-slate-400">
-                      {m.profiles?.email || "無信箱資訊"} · 申請於{" "}
-                      {formatDateTime(m.joined_at)}
-                    </div>
+                  <div className="p-6 text-center">
+                    <ImageIcon className="mx-auto mb-2 h-10 w-10 text-slate-600" />
+                    <p className="text-xs font-medium text-slate-400">
+                      尚未上傳自訂海報（3D 牆面目前顯示預設「{workspace.name}」歡迎海報）
+                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                )}
+              </div>
+
+              <div className="mt-auto flex flex-wrap items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-500">
+                  {uploadingPoster ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Upload className="h-4 w-4" />
+                  )}
+                  <span>
+                    {uploadingPoster ? "上傳同步中..." : "上傳公司 Logo／海報圖片"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={uploadingPoster}
+                    onChange={handleUploadPoster}
+                    className="hidden"
+                  />
+                </label>
+
+                {posterUrl && (
+                  <button
+                    type="button"
+                    disabled={uploadingPoster}
+                    onClick={() => void handleClearPoster()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    恢復預設海報
+                  </button>
+                )}
+              </div>
+            </section>
+
+            {/* Right: Editable Office Whiteboard */}
+            <section className="flex flex-col rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
+              <div className="mb-4">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                  <PenLine className="h-5 w-5 text-cyan-400" />
+                  右牆面：可編輯公告白板
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  支援繁體中文與多行項目符號排版，儲存後會以高解析動態畫布即時繪製到 3D 辦公室白板。
+                </p>
+              </div>
+
+              <form
+                onSubmit={handleSaveWhiteboard}
+                className="flex flex-1 flex-col gap-4"
+              >
+                <textarea
+                  rows={8}
+                  maxLength={600}
+                  value={whiteboardText}
+                  onChange={(e) => setWhiteboardText(e.target.value)}
+                  placeholder={
+                    "範例：\n• 本週五下午 15:00 全體進會議室進行季度同步\n• Q4 產品上線倒數 5 天，辛苦大家！\n• 歡迎新夥伴加入共享流動工位區"
+                  }
+                  className="flex-1 resize-none rounded-2xl border border-slate-700 bg-white p-4 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                />
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-slate-500">
+                    字數：{whiteboardText.length} / 600
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={savingWhiteboard}
+                    className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-60"
+                  >
+                    {savingWhiteboard ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Save className="h-4 w-4" />
+                    )}
+                    <span>儲存並即時更新 3D 白板</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+        ) : (
+          /* TAB 1: Credentials, Pending Queue, 10-Seat Map, Employee Directory (with Job Title), Soft Offboarding */
+          <>
+            {/* Section 1: Company Invite Credentials & One-Click Reset */}
+            <section className="grid gap-4 md:grid-cols-3">
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+                <div className="mb-2 flex items-center gap-2 text-xs font-medium text-slate-400">
+                  <Building2 className="h-4 w-4 text-indigo-400" />
+                  公司代碼 (invite_code)
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xl font-bold tracking-wider text-indigo-300">
+                    {workspace.invite_code}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(workspace.invite_code, "code")}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+                  >
+                    {copiedKey === "code" ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    複製
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 md:col-span-2">
+                <div className="mb-2 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
+                    <KeyRound className="h-4 w-4 text-amber-400" />
+                    公司加入密碼 (join_password — 僅老闆可見)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleResetPassword}
+                    disabled={resettingPw}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        resettingPw ? "animate-spin" : ""
+                      }`}
+                    />
+                    一鍵重設加入密碼
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="font-mono text-xl font-bold tracking-wider text-amber-300">
+                    {showPassword ? joinPassword : "••••••••"}
+                  </span>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={busyId === m.id}
-                      onClick={() => handleApprove(m)}
-                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
                     >
-                      {busyId === m.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      {showPassword ? (
+                        <EyeOff className="h-3.5 w-3.5" />
                       ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <Eye className="h-3.5 w-3.5" />
                       )}
-                      核准
+                      {showPassword ? "隱藏" : "顯示"}
                     </button>
                     <button
                       type="button"
-                      disabled={busyId === m.id}
-                      onClick={() => handleReject(m)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                      onClick={() => copyText(joinPassword, "pw")}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
                     >
-                      <XCircle className="h-3.5 w-3.5" />
-                      拒絕
+                      {copiedKey === "pw" ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      複製密碼
                     </button>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
+              </div>
+            </section>
 
-        {/* Section 3: 10 Dedicated Seat Anchors + Shared Lounge Interactive Map */}
-        <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="flex items-center gap-2 text-lg font-bold text-white">
-                <ArrowLeftRight className="h-5 w-5 text-indigo-400" />
-                動態座位圖（10 個專屬座位錨點 + 共享流動工位區）
-              </h2>
-              <p className="mt-1 text-xs text-slate-400">
-                點擊任意在座員工可啟動「快速對調／移動」，再點擊目標座位（空位直接移動，有人則自動對調）或點選流動工位區釋出座位。
-              </p>
-            </div>
-            {swapSourceMember && (
-              <div className="flex items-center gap-2 rounded-xl border border-indigo-400/40 bg-indigo-500/15 px-3.5 py-2 text-xs text-indigo-200">
-                <span>
-                  正在移動 / 對調：<strong>{swapSourceMember.display_name}</strong>（
-                  {swapSourceMember.seat_id || "流動工位"}）— 請點選目標座位
+            {/* Section 2: Pending Approval Queue */}
+            <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
+              <div className="mb-4 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <Clock className="h-5 w-5 text-amber-400" />
+                  <h2 className="text-lg font-bold text-white">
+                    待審核加入申請 ({pendingMembers.length})
+                  </h2>
+                </div>
+                <span className="text-xs text-slate-400">
+                  核准後自動進入共享流動工位區（Lounge）並加入 # 公司大廳
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setSwapSourceMemberId(null)}
-                  className="rounded bg-indigo-500/30 px-2 py-0.5 text-white hover:bg-indigo-500/50"
-                >
-                  取消
-                </button>
               </div>
-            )}
-          </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-            {ALL_SEAT_IDS.map((seatId) => {
-              const occupant = seatOccupantMap.get(seatId);
-              const isSelectedSource =
-                occupant && occupant.id === swapSourceMemberId;
-              const canDropHere =
-                Boolean(swapSourceMemberId) &&
-                occupant?.id !== swapSourceMemberId;
-
-              return (
-                <button
-                  key={seatId}
-                  type="button"
-                  onClick={() => {
-                    if (swapSourceMemberId) {
-                      if (occupant?.id === swapSourceMemberId) {
-                        setSwapSourceMemberId(null);
-                      } else {
-                        void handleAssignOrSwapSeat(swapSourceMemberId, seatId);
-                      }
-                    } else if (occupant) {
-                      setSwapSourceMemberId(occupant.id);
-                    }
-                  }}
-                  className={`flex min-h-[104px] flex-col justify-between rounded-2xl border p-3.5 text-left transition ${
-                    isSelectedSource
-                      ? "border-indigo-400 bg-indigo-500/20 ring-2 ring-indigo-400/50"
-                      : canDropHere
-                      ? "border-cyan-400/60 bg-cyan-500/10 hover:bg-cyan-500/20"
-                      : occupant
-                      ? "border-slate-700 bg-slate-950/70 hover:border-indigo-500/50"
-                      : "border-dashed border-slate-800 bg-slate-950/30 hover:border-slate-700"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-slate-400">
-                      {seatId}
-                    </span>
-                    {occupant ? (
-                      <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                    ) : (
-                      <span className="text-[10px] text-slate-600">空位</span>
-                    )}
-                  </div>
-
-                  {occupant ? (
-                    <div className="mt-2">
-                      <div className="truncate text-sm font-semibold text-white">
-                        {occupant.display_name}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">
-                        {formatRoleLabel(occupant.role)}
-                        {canDropHere && (
-                          <span className="ml-1.5 text-cyan-300">· 點擊對調</span>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="mt-2 text-xs text-slate-500">
-                      {canDropHere ? (
-                        <span className="font-medium text-cyan-300">
-                          點擊指派至此空位
-                        </span>
-                      ) : (
-                        "尚未指派"
-                      )}
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Shared Lounge Buffer Box */}
-          <div className="mt-4 rounded-2xl border border-teal-500/25 bg-teal-500/5 p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-teal-300">
-                <Coffee className="h-4 w-4" />
-                共享流動工位區（Lounge 擴編緩衝區 · 目前 {loungeMembers.length} 人）
-              </div>
-              {swapSourceMember && swapSourceMember.seat_id && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleAssignOrSwapSeat(swapSourceMember.id, null)
-                  }
-                  className="rounded-xl bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500"
-                >
-                  將 {swapSourceMember.display_name} 移回流動工位（釋出{" "}
-                  {swapSourceMember.seat_id}）
-                </button>
-              )}
-            </div>
-
-            {loungeMembers.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                目前所有在職員工均已分配專屬座位；新審核通過的同仁將自動出現在此區域。
-              </p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {loungeMembers.map((m) => {
-                  const selected = swapSourceMemberId === m.id;
-                  return (
-                    <button
+              {pendingMembers.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-800 py-8 text-center text-sm text-slate-500">
+                  目前沒有等待審核的成員申請
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {pendingMembers.map((m) => (
+                    <div
                       key={m.id}
-                      type="button"
-                      onClick={() =>
-                        setSwapSourceMemberId(selected ? null : m.id)
-                      }
-                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
-                        selected
-                          ? "border-indigo-400 bg-indigo-500/25 text-white"
-                          : "border-teal-500/30 bg-slate-900/80 text-teal-100 hover:border-indigo-400"
-                      }`}
+                      className="flex items-center justify-between gap-4 rounded-2xl border border-amber-500/20 bg-amber-500/5 p-4"
                     >
-                      <span
-                        className="h-2.5 w-2.5 rounded-full"
-                        style={{
-                          backgroundColor:
-                            m.profiles?.avatar_color || "#14b8a6",
-                        }}
-                      />
-                      <span>{m.display_name}</span>
-                      <span className="text-[10px] text-slate-400">
-                        {selected ? "（請點上方空位）" : "點擊分配座位"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Section 4: Active Employee Directory (Role, Direct Manager, Seat, Soft Offboarding) */}
-        <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
-          <div className="mb-4 flex items-center gap-2.5">
-            <Users className="h-5 w-5 text-indigo-400" />
-            <h2 className="text-lg font-bold text-white">
-              在職員工名單與權限管理 ({activeMembers.length})
-            </h2>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-800 text-xs text-slate-400">
-                  <th className="pb-3 font-medium">員工</th>
-                  <th className="pb-3 font-medium">職位角色</th>
-                  <th className="pb-3 font-medium">直屬主管（辦公桌檢視權限）</th>
-                  <th className="pb-3 font-medium">專屬座位 / 流動工位</th>
-                  <th className="pb-3 text-right font-medium">管理動作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {activeMembers.map((m) => {
-                  const isSelf = m.id === currentMember.id;
-                  return (
-                    <tr key={m.id} className="hover:bg-slate-800/30">
-                      <td className="py-3.5 pr-4">
-                        <div className="flex items-center gap-3">
-                          <div
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                            style={{
-                              backgroundColor:
-                                m.profiles?.avatar_color || "#6366f1",
-                            }}
-                          >
-                            {m.display_name.slice(0, 1)}
+                      <div className="flex min-w-0 items-center gap-3">
+                        <UserAvatar
+                          name={m.display_name}
+                          avatarUrl={m.profiles?.avatar_url}
+                          avatarColor={m.profiles?.avatar_color}
+                          sizeClass="h-9 w-9"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-white">
+                            {m.display_name}
                           </div>
-                          <div>
-                            <div className="flex items-center gap-1.5 font-semibold text-white">
-                              <span>{m.display_name}</span>
-                              {isSelf && (
-                                <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                                  自己
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-xs text-slate-400">
-                              {m.profiles?.email || "—"}
-                            </div>
+                          <div className="truncate text-xs text-slate-400">
+                            {m.profiles?.email || "無信箱資訊"} · 申請於{" "}
+                            {formatDateTime(m.joined_at)}
                           </div>
                         </div>
-                      </td>
-
-                      <td className="py-3.5 pr-4">
-                        <select
-                          aria-label="調整職位"
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
                           disabled={busyId === m.id}
-                          value={m.role}
-                          onChange={(e) =>
-                            handleRoleAndManagerChange(
-                              m,
-                              e.target.value as MemberRole,
-                              m.manager_id
-                            )
-                          }
-                          className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                          onClick={() => handleApprove(m)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
-                          <option value="owner">老闆 (owner)</option>
-                          <option value="manager">主管 (manager)</option>
-                          <option value="member">員工 (member)</option>
-                        </select>
-                      </td>
-
-                      <td className="py-3.5 pr-4">
-                        {m.role === "owner" ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-amber-400">
-                            <Shield className="h-3.5 w-3.5" />
-                            最高管理權限
-                          </span>
-                        ) : (
-                          <select
-                            aria-label="指派直屬主管"
-                            disabled={busyId === m.id}
-                            value={m.manager_id || ""}
-                            onChange={(e) =>
-                              handleRoleAndManagerChange(
-                                m,
-                                m.role,
-                                e.target.value || null
-                              )
-                            }
-                            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                          >
-                            <option value="">不指定（所有主管與老闆皆可看）</option>
-                            {managerCandidates
-                              .filter((cand) => cand.id !== m.id)
-                              .map((cand) => (
-                                <option key={cand.id} value={cand.id}>
-                                  {cand.display_name}（{formatRoleLabel(cand.role)}）
-                                </option>
-                              ))}
-                          </select>
-                        )}
-                      </td>
-
-                      <td className="py-3.5 pr-4">
-                        <select
-                          aria-label="指派或對調座位"
+                          {busyId === m.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          核准
+                        </button>
+                        <button
+                          type="button"
                           disabled={busyId === m.id}
-                          value={m.seat_id || ""}
-                          onChange={(e) =>
-                            handleAssignOrSwapSeat(
-                              m.id,
-                              (e.target.value || null) as SeatId | null
-                            )
-                          }
-                          className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                          onClick={() => handleReject(m)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
                         >
-                          <option value="">共享流動工位區 (Lounge)</option>
-                          {ALL_SEAT_IDS.map((sid) => {
-                            const occ = seatOccupantMap.get(sid);
-                            const label =
-                              occ && occ.id !== m.id
-                                ? `${sid}（與 ${occ.display_name} 對調）`
-                                : sid;
-                            return (
-                              <option key={sid} value={sid}>
-                                {label}
-                              </option>
+                          <XCircle className="h-3.5 w-3.5" />
+                          拒絕
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: 10 Dedicated Seat Anchors + Shared Lounge Interactive Map */}
+            <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                    <ArrowLeftRight className="h-5 w-5 text-indigo-400" />
+                    動態座位圖（10 個專屬座位錨點 + 共享流動工位區）
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-400">
+                    點擊任意在座員工可啟動「快速對調／移動」，再點擊目標座位（空位直接移動，有人則自動對調）或點選流動工位區釋出座位。
+                  </p>
+                </div>
+                {swapSourceMember && (
+                  <div className="flex items-center gap-2 rounded-xl border border-indigo-400/40 bg-indigo-500/15 px-3.5 py-2 text-xs text-indigo-200">
+                    <span>
+                      正在移動 / 對調：
+                      <strong>{swapSourceMember.display_name}</strong>（
+                      {swapSourceMember.seat_id || "流動工位"}）— 請點選目標座位
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSwapSourceMemberId(null)}
+                      className="rounded bg-indigo-500/30 px-2 py-0.5 text-white hover:bg-indigo-500/50"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                {ALL_SEAT_IDS.map((seatId) => {
+                  const occupant = seatOccupantMap.get(seatId);
+                  const isSelectedSource =
+                    occupant && occupant.id === swapSourceMemberId;
+                  const canDropHere =
+                    Boolean(swapSourceMemberId) &&
+                    occupant?.id !== swapSourceMemberId;
+
+                  return (
+                    <button
+                      key={seatId}
+                      type="button"
+                      onClick={() => {
+                        if (swapSourceMemberId) {
+                          if (occupant?.id === swapSourceMemberId) {
+                            setSwapSourceMemberId(null);
+                          } else {
+                            void handleAssignOrSwapSeat(
+                              swapSourceMemberId,
+                              seatId
                             );
-                          })}
-                        </select>
-                      </td>
-
-                      <td className="py-3.5 text-right">
-                        {isSelf ? (
-                          <span className="text-xs text-slate-500">—</span>
+                          }
+                        } else if (occupant) {
+                          setSwapSourceMemberId(occupant.id);
+                        }
+                      }}
+                      className={`flex min-h-[104px] flex-col justify-between rounded-2xl border p-3.5 text-left transition ${
+                        isSelectedSource
+                          ? "border-indigo-400 bg-indigo-500/20 ring-2 ring-indigo-400/50"
+                          : canDropHere
+                          ? "border-cyan-400/60 bg-cyan-500/10 hover:bg-cyan-500/20"
+                          : occupant
+                          ? "border-slate-700 bg-slate-950/70 hover:border-indigo-500/50"
+                          : "border-dashed border-slate-800 bg-slate-950/30 hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono text-xs font-bold text-slate-400">
+                          {seatId}
+                        </span>
+                        {occupant ? (
+                          <span className="h-2 w-2 rounded-full bg-emerald-400" />
                         ) : (
-                          <button
-                            type="button"
-                            disabled={busyId === m.id}
-                            onClick={() => setConfirmRemoveTarget(m)}
-                            className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
-                          >
-                            <UserMinus className="h-3.5 w-3.5" />
-                            軟離職移除
-                          </button>
+                          <span className="text-[10px] text-slate-600">空位</span>
                         )}
-                      </td>
-                    </tr>
+                      </div>
+
+                      {occupant ? (
+                        <div className="mt-2">
+                          <div className="truncate text-sm font-semibold text-white">
+                            {occupant.display_name}
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                            {occupant.job_title?.trim() ||
+                              formatRoleLabel(occupant.role)}
+                            {canDropHere && (
+                              <span className="ml-1.5 text-cyan-300">
+                                · 點擊對調
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-2 text-xs text-slate-500">
+                          {canDropHere ? (
+                            <span className="font-medium text-cyan-300">
+                              點擊指派至此空位
+                            </span>
+                          ) : (
+                            "尚未指派"
+                          )}
+                        </div>
+                      )}
+                    </button>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        </section>
+              </div>
 
-        {/* Section 5: Soft-Offboarded Archive */}
-        <section className="rounded-3xl border border-slate-800/80 bg-slate-900/40 p-6">
-          <div className="mb-4 flex items-center gap-2.5">
-            <UserCheck className="h-5 w-5 text-slate-400" />
-            <h2 className="text-base font-bold text-slate-200">
-              軟離職歸檔名單 ({removedMembers.length})
-            </h2>
-          </div>
-          {removedMembers.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              尚無離職紀錄。執行軟離職後，員工紀錄不會被刪除，歷史訊息將永久保留並顯示為「姓名（已離職）」。
-            </p>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {removedMembers.map((m) => (
-                <div
-                  key={m.id}
-                  className="rounded-2xl border border-slate-800 bg-slate-950/60 p-4 text-xs"
-                >
-                  <div className="font-semibold text-slate-300">
-                    {formatMemberDisplayName(m)}
+              {/* Shared Lounge Buffer Box */}
+              <div className="mt-4 rounded-2xl border border-teal-500/25 bg-teal-500/5 p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-teal-300">
+                    <Coffee className="h-4 w-4" />
+                    共享流動工位區（Lounge 擴編緩衝區 · 目前{" "}
+                    {loungeMembers.length} 人）
                   </div>
-                  <div className="mt-1 text-slate-500">
-                    原信箱：{m.profiles?.email || "—"}
-                  </div>
-                  <div className="mt-0.5 text-slate-500">
-                    離職時間：
-                    {m.removed_at ? formatDateTime(m.removed_at) : "—"}
-                  </div>
+                  {swapSourceMember && swapSourceMember.seat_id && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleAssignOrSwapSeat(swapSourceMember.id, null)
+                      }
+                      className="rounded-xl bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500"
+                    >
+                      將 {swapSourceMember.display_name} 移回流動工位（釋出{" "}
+                      {swapSourceMember.seat_id}）
+                    </button>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
+
+                {loungeMembers.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    目前所有在職員工均已分配專屬座位；新審核通過的同仁將自動出現在此區域。
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {loungeMembers.map((m) => {
+                      const selected = swapSourceMemberId === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            setSwapSourceMemberId(selected ? null : m.id)
+                          }
+                          className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                            selected
+                              ? "border-indigo-400 bg-indigo-500/25 text-white"
+                              : "border-teal-500/30 bg-slate-900/80 text-teal-100 hover:border-indigo-400"
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{
+                              backgroundColor:
+                                m.profiles?.avatar_color || "#14b8a6",
+                            }}
+                          />
+                          <span>{m.display_name}</span>
+                          <span className="text-[10px] text-slate-400">
+                            {selected ? "（請點上方空位）" : "點擊分配座位"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Section 4: Active Employee Directory (Custom Job Title, Role, Direct Manager w/ Cycle Guard, Seat, Soft Offboarding) */}
+            <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <Users className="h-5 w-5 text-indigo-400" />
+                  <h2 className="text-lg font-bold text-white">
+                    在職員工名單、職稱與權限管理 ({activeMembers.length})
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("org")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/25"
+                >
+                  <GitBranch className="h-3.5 w-3.5" />
+                  切換至視覺化組織樹
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[960px] text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-xs text-slate-400">
+                      <th className="pb-3 font-medium">員工</th>
+                      <th className="pb-3 font-medium">自訂職稱 (job_title)</th>
+                      <th className="pb-3 font-medium">系統權限角色</th>
+                      <th className="pb-3 font-medium">直屬主管（防循環）</th>
+                      <th className="pb-3 font-medium">專屬座位 / 流動工位</th>
+                      <th className="pb-3 text-right font-medium">管理動作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {activeMembers.map((m) => {
+                      const isSelf = m.id === currentMember.id;
+                      const draftTitle = jobTitleDrafts[m.id] ?? m.job_title ?? "";
+                      const titleDirty =
+                        draftTitle.trim() !== (m.job_title ?? "").trim();
+                      const descendants = getDescendantIds(m.id, activeMembers);
+                      const eligibleManagers = activeMembers.filter(
+                        (cand) => cand.id !== m.id && !descendants.has(cand.id)
+                      );
+
+                      return (
+                        <tr key={m.id} className="hover:bg-slate-800/30">
+                          <td className="py-3.5 pr-4">
+                            <div className="flex items-center gap-3">
+                              <UserAvatar
+                                name={m.display_name}
+                                avatarUrl={m.profiles?.avatar_url}
+                                avatarColor={m.profiles?.avatar_color}
+                                sizeClass="h-9 w-9"
+                              />
+                              <div>
+                                <div className="flex items-center gap-1.5 font-semibold text-white">
+                                  <span>{m.display_name}</span>
+                                  {isSelf && (
+                                    <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                                      自己
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-slate-400">
+                                  {m.profiles?.email || "—"}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Custom Job Title Editor */}
+                          <td className="py-3.5 pr-4">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                maxLength={32}
+                                value={draftTitle}
+                                onChange={(e) =>
+                                  setJobTitleDrafts((prev) => ({
+                                    ...prev,
+                                    [m.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="例如：資深工程師"
+                                className="w-36 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-indigo-500 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={!titleDirty || busyId === m.id}
+                                onClick={() =>
+                                  void handleOrgProfileChange(
+                                    m,
+                                    m.role,
+                                    m.manager_id,
+                                    draftTitle
+                                  )
+                                }
+                                title="儲存自訂職稱"
+                                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-35"
+                              >
+                                <Save className="h-3 w-3" />
+                                存
+                              </button>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            <select
+                              aria-label="調整職位"
+                              disabled={busyId === m.id}
+                              value={m.role}
+                              onChange={(e) =>
+                                void handleOrgProfileChange(
+                                  m,
+                                  e.target.value as MemberRole,
+                                  m.manager_id
+                                )
+                              }
+                              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="owner">老闆 (owner)</option>
+                              <option value="manager">主管 (manager)</option>
+                              <option value="member">員工 (member)</option>
+                            </select>
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            {m.role === "owner" ? (
+                              <span className="inline-flex items-center gap-1 text-xs text-amber-400">
+                                <Shield className="h-3.5 w-3.5" />
+                                最高管理權限
+                              </span>
+                            ) : (
+                              <select
+                                aria-label="指派直屬主管"
+                                disabled={busyId === m.id}
+                                value={m.manager_id || ""}
+                                onChange={(e) =>
+                                  void handleOrgProfileChange(
+                                    m,
+                                    m.role,
+                                    e.target.value || null
+                                  )
+                                }
+                                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                              >
+                                <option value="">
+                                  不指定（直屬公司頂層）
+                                </option>
+                                {eligibleManagers.map((cand) => (
+                                  <option key={cand.id} value={cand.id}>
+                                    {cand.display_name}（
+                                    {cand.job_title?.trim() ||
+                                      formatRoleLabel(cand.role)}
+                                    ）
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            <select
+                              aria-label="指派或對調座位"
+                              disabled={busyId === m.id}
+                              value={m.seat_id || ""}
+                              onChange={(e) =>
+                                void handleAssignOrSwapSeat(
+                                  m.id,
+                                  (e.target.value || null) as SeatId | null
+                                )
+                              }
+                              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="">共享流動工位區 (Lounge)</option>
+                              {ALL_SEAT_IDS.map((sid) => {
+                                const occ = seatOccupantMap.get(sid);
+                                const label =
+                                  occ && occ.id !== m.id
+                                    ? `${sid}（與 ${occ.display_name} 對調）`
+                                    : sid;
+                                return (
+                                  <option key={sid} value={sid}>
+                                    {label}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </td>
+
+                          <td className="py-3.5 text-right">
+                            {isSelf ? (
+                              <span className="text-xs text-slate-500">—</span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyId === m.id}
+                                onClick={() => setConfirmRemoveTarget(m)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
+                              >
+                                <UserMinus className="h-3.5 w-3.5" />
+                                軟離職移除
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Section 5: Soft-Offboarded Archive */}
+            <section className="rounded-3xl border border-slate-800/80 bg-slate-900/40 p-6">
+              <div className="mb-4 flex items-center gap-2.5">
+                <UserCheck className="h-5 w-5 text-slate-400" />
+                <h2 className="text-base font-bold text-slate-200">
+                  軟離職歸檔名單 ({removedMembers.length})
+                </h2>
+              </div>
+              {removedMembers.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  尚無離職紀錄。執行軟離職後，員工紀錄不會被刪除，歷史訊息將永久保留並顯示為「姓名（已離職）」。
+                </p>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {removedMembers.map((m) => (
+                    <div
+                      key={m.id}
+                      className="rounded-2xl border border-slate-800 bg-slate-950/60 p-4 text-xs"
+                    >
+                      <div className="font-semibold text-slate-300">
+                        {formatMemberDisplayName(m)}
+                      </div>
+                      <div className="mt-1 text-slate-500">
+                        原信箱：{m.profiles?.email || "—"}
+                      </div>
+                      <div className="mt-0.5 text-slate-500">
+                        離職時間：
+                        {m.removed_at ? formatDateTime(m.removed_at) : "—"}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
       </main>
 
       {/* Soft Offboarding Confirmation Modal */}

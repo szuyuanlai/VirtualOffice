@@ -34,6 +34,8 @@ export interface Workspace {
   invite_code: string;
   created_by: string;
   max_seats: number;
+  poster_url?: string | null;
+  whiteboard_text?: string;
   created_at: string;
   updated_at: string;
 }
@@ -47,6 +49,8 @@ export interface WorkspaceMember {
   seat_id: SeatId | null;
   manager_id: string | null;
   display_name: string;
+  job_title?: string;
+  outfit_color?: string;
   sticky_note: string;
   status_note: string;
   is_dnd: boolean;
@@ -135,6 +139,7 @@ export interface ChatMessage {
   media_mime: string | null;
   audio_duration_sec: number | null;
   created_at: string;
+  isOptimistic?: boolean;
 }
 
 export interface PresenceUserState {
@@ -143,6 +148,8 @@ export interface PresenceUserState {
   displayName: string;
   avatarUrl: string | null;
   avatarColor: string;
+  outfitColor: string;
+  jobTitle: string;
   role: MemberRole;
   seatId: SeatId | null;
   x: number;

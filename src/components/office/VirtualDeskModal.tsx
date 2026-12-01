@@ -338,6 +338,11 @@ export function VirtualDeskModal({
                 <span className="rounded-lg bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
                   {formatRoleLabel(targetMember.role)}
                 </span>
+                {targetMember.job_title?.trim() && (
+                  <span className="rounded-lg bg-indigo-500/20 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
+                    {targetMember.job_title}
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-400">
                 <span

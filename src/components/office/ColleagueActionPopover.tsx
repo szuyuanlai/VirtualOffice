@@ -46,11 +46,16 @@ export function ColleagueActionPopover({
             statusDotClass={presence ? indicator.dotClass : "bg-slate-600"}
           />
           <div>
-            <div className="flex items-center gap-1.5 font-bold text-white">
+            <div className="flex flex-wrap items-center gap-1.5 font-bold text-white">
               <span>{member.display_name}</span>
               <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                 {formatRoleLabel(member.role)}
               </span>
+              {member.job_title?.trim() && (
+                <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                  {member.job_title}
+                </span>
+              )}
             </div>
             <div className="mt-0.5 text-xs text-slate-400">
               {member.seat_id || "流動工位"} ·{" "}

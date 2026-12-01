@@ -15,6 +15,7 @@ import {
   LogOut,
   Monitor,
   Presentation,
+  Shirt,
   Smartphone,
   Sparkles,
   X,
@@ -38,6 +39,7 @@ interface HudToolbarProps {
   onUpdateStatus: (note: string, dnd: boolean) => Promise<void>;
   onTeleport: (target: "seat" | "lounge" | "meeting_room") => void;
   onOpenMyDesk: () => void;
+  onOpenWardrobe: () => void;
   onClockOut: () => void;
   onOpenAttendanceHistory: () => void;
   chatOpen: boolean;
@@ -55,6 +57,7 @@ export function HudToolbar({
   onUpdateStatus,
   onTeleport,
   onOpenMyDesk,
+  onOpenWardrobe,
   onClockOut,
   onOpenAttendanceHistory,
   chatOpen,
@@ -262,7 +265,7 @@ export function HudToolbar({
           </span>
         </button>
 
-        {/* Group 4: My Virtual Desk */}
+        {/* Group 4: My Virtual Desk & Wardrobe */}
         <button
           type="button"
           onClick={onOpenMyDesk}
@@ -271,6 +274,16 @@ export function HudToolbar({
         >
           <Monitor className="h-4 w-4 text-indigo-400" />
           <span className="hidden lg:inline">我的辦公桌</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenWardrobe}
+          title="開啟虛擬更衣室（更換 3D 角色服裝顏色）"
+          className="inline-flex items-center gap-1.5 rounded-2xl bg-slate-800/90 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+        >
+          <Shirt className="h-4 w-4 text-sky-400" />
+          <span className="hidden lg:inline">更衣室</span>
         </button>
 
         {/* Group 5: One-Click Power Saver / UI-Only Toggle */}

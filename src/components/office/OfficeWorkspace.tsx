@@ -16,11 +16,12 @@ import {
 import { useOfficePresence } from "@/hooks/useOfficePresence";
 import { useChatSystem } from "@/hooks/useChatSystem";
 import { useWebRTC } from "@/hooks/useWebRTC";
-import { formatRoleLabel, getStatusIndicator } from "@/lib/format";
+import { formatRoleLabel, formatSupabaseError, getStatusIndicator } from "@/lib/format";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import { PowerSaverView } from "./PowerSaverView";
 import { HudToolbar } from "./HudToolbar";
 import { VirtualDeskModal } from "./VirtualDeskModal";
+import { WardrobeModal } from "./WardrobeModal";
 import { ColleagueActionPopover } from "./ColleagueActionPopover";
 import { ClockedOutOverlay } from "./ClockedOutOverlay";
 import { AttendanceHistoryModal } from "./AttendanceHistoryModal";
@@ -103,9 +104,13 @@ export function OfficeWorkspace({
   const [statusNote, setStatusNote] = useState(
     initialCurrentMember.status_note || "在線工作中"
   );
+  const [myOutfitColor, setMyOutfitColor] = useState(
+    initialCurrentMember.outfit_color || "#3b82f6"
+  );
 
   // Modals & Drawers
   const [deskTargetId, setDeskTargetId] = useState<string | null>(null);
+  const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [colleaguePopoverId, setColleaguePopoverId] = useState<string | null>(
     null
   );
@@ -171,6 +176,8 @@ export function OfficeWorkspace({
   const { peers, onlineList } = useOfficePresence({
     workspaceId: activeWorkspace.id,
     currentMember,
+    authAvatarUrl,
+    outfitColor: myOutfitColor,
     isClockedIn: isClockedIn && !isLoggingOut,
     position: myPosition,
     zone: currentZone,
@@ -247,6 +254,23 @@ export function OfficeWorkspace({
           void refreshMembers();
         }
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "workspaces",
+          filter: `id=eq.${workspace.id}`,
+        },
+        (payload) => {
+          const nextWs = payload.new as Partial<Workspace> | undefined;
+          if (nextWs?.id) {
+            setWorkspaceState((prev) =>
+              prev ? { ...prev, ...nextWs } : prev
+            );
+          }
+        }
+      )
       .subscribe();
 
     const ctrlChannel = supabase
@@ -297,6 +321,29 @@ export function OfficeWorkspace({
         .from("workspace_members")
         .update({ status_note: nextNote, is_dnd: nextDnd })
         .eq("id", currentMember.id);
+    },
+    [currentMember.id, supabase]
+  );
+
+  // Update outfit_color in DB & Realtime Presence
+  const handleSaveOutfitColor = useCallback(
+    async (newColor: string) => {
+      const { error } = await supabase
+        .from("workspace_members")
+        .update({ outfit_color: newColor })
+        .eq("id", currentMember.id);
+      if (error) {
+        throw new Error(formatSupabaseError(error, "更新服裝顏色失敗"));
+      }
+      setMyOutfitColor(newColor);
+      setCurrentMemberState((prev) =>
+        prev ? { ...prev, outfit_color: newColor } : prev
+      );
+      setAllMembers((prev) =>
+        prev.map((m) =>
+          m.id === currentMember.id ? { ...m, outfit_color: newColor } : m
+        )
+      );
     },
     [currentMember.id, supabase]
   );
@@ -438,6 +485,7 @@ export function OfficeWorkspace({
 
   const hasOpenModal = Boolean(
     deskTargetMember ||
+      wardrobeOpen ||
       colleaguePopoverMember ||
       attendanceModalOpen ||
       !isClockedIn ||
@@ -507,7 +555,7 @@ export function OfficeWorkspace({
                 {currentMember.display_name}
               </div>
               <div className="text-[10px] text-slate-400">
-                {formatRoleLabel(currentMember.role)}
+                {currentMember.job_title?.trim() || formatRoleLabel(currentMember.role)}
                 {currentMember.seat_id ? ` · ${currentMember.seat_id}` : ""}
               </div>
             </div>
@@ -608,7 +656,11 @@ export function OfficeWorkspace({
           />
         ) : (
           <OfficeScene3D
+            workspaceName={workspaceState.name}
+            posterUrl={workspaceState.poster_url}
+            whiteboardText={workspaceState.whiteboard_text}
             currentMember={currentMember}
+            myOutfitColor={myOutfitColor}
             activeMembers={activeMembers}
             myPosition={myPosition}
             teleportSeq={teleportSeq}
@@ -618,6 +670,7 @@ export function OfficeWorkspace({
             onMovePosition={setMyPosition}
             onClickDesk={(m) => setDeskTargetId(m.id)}
             onClickColleague={(m) => setColleaguePopoverId(m.id)}
+            onClickWardrobe={() => setWardrobeOpen(true)}
           />
         )}
       </main>
@@ -701,16 +754,19 @@ export function OfficeWorkspace({
         />
       )}
 
-      {/* Virtual Smartphone Multimedia Chat Drawer */}
+      {/* Virtual Smartphone Desktop-LINE Chat Drawer */}
       <VirtualPhoneDrawer
         open={chatOpen}
         onClose={() => setChatOpen(false)}
         currentMember={currentMember}
         allMembers={allMembers}
+        peers={peers}
         channels={chat.channels}
         activeChannelId={activeChannelId}
         onSelectChannel={(id) => setActiveChannelId(id)}
         getChannelTitle={chat.getChannelTitle}
+        getDirectPeerMember={chat.getDirectPeerMember}
+        lastMessageByChannel={chat.lastMessageByChannel}
         messages={chat.activeMessages}
         unreadCounts={chat.unreadCounts}
         loadingChannels={chat.loadingChannels}
@@ -721,6 +777,17 @@ export function OfficeWorkspace({
         onOpenDM={chat.openOrCreateDM}
         onCreateGroup={chat.createGroupChannel}
       />
+
+      {/* Wardrobe Modal (Outfit Color Customization) */}
+      {wardrobeOpen && (
+        <WardrobeModal
+          role={currentMember.role}
+          displayName={currentMember.display_name}
+          currentColor={myOutfitColor}
+          onClose={() => setWardrobeOpen(false)}
+          onSaveColor={handleSaveOutfitColor}
+        />
+      )}
 
       {/* Bottom-Right Translucent 4s New Message Toasts (Active Even in DND!) */}
       <ChatToastContainer
@@ -745,6 +812,7 @@ export function OfficeWorkspace({
           onUpdateStatus={handleUpdateStatus}
           onTeleport={handleTeleport}
           onOpenMyDesk={() => setDeskTargetId(currentMember.id)}
+          onOpenWardrobe={() => setWardrobeOpen(true)}
           onClockOut={() => void handleClockOut()}
           onOpenAttendanceHistory={() => setAttendanceModalOpen(true)}
           chatOpen={chatOpen}
