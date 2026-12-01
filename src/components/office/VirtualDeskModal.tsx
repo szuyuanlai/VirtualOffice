@@ -8,6 +8,7 @@ import {
   formatFileSize,
   formatMemberDisplayName,
   formatRoleLabel,
+  formatSupabaseError,
 } from "@/lib/format";
 import type {
   DeskEvent,
@@ -133,7 +134,7 @@ export function VirtualDeskModal({
       setEvents((eData ?? []) as DeskEvent[]);
       setSubmissions((sData ?? []) as DeskSubmission[]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "載入辦公桌資料失敗");
+      setError(formatSupabaseError(err, "載入辦公桌資料失敗"));
     } finally {
       setLoading(false);
     }
@@ -156,7 +157,7 @@ export function VirtualDeskModal({
       setStickySaved(true);
       setTimeout(() => setStickySaved(false), 1800);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "儲存便條紙失敗");
+      setError(formatSupabaseError(err, "儲存便條紙失敗"));
     } finally {
       setSavingSticky(false);
     }
@@ -275,7 +276,7 @@ export function VirtualDeskModal({
       setSubmissions((prev) => [data as DeskSubmission, ...prev]);
       setFileNote("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "檔案提交失敗");
+      setError(formatSupabaseError(err, "檔案提交失敗"));
     } finally {
       setUploadingFile(false);
       e.target.value = "";

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { formatMemberDisplayName } from "@/lib/format";
+import { formatMemberDisplayName, formatSupabaseError } from "@/lib/format";
 import type {
   ChatChannel,
   ChatMessage,
@@ -126,7 +126,7 @@ export function VirtualPhoneDrawer({
       setText("");
       await onSendText(activeChannelId, payload);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "傳送失敗");
+      setError(formatSupabaseError(err, "傳送失敗"));
     } finally {
       setSending(false);
     }
@@ -140,7 +140,7 @@ export function VirtualPhoneDrawer({
     try {
       await onSendMedia(activeChannelId, file);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "媒體上傳失敗");
+      setError(formatSupabaseError(err, "媒體上傳失敗"));
     } finally {
       setUploadingMedia(false);
       e.target.value = "";
@@ -157,7 +157,7 @@ export function VirtualPhoneDrawer({
       setSelectedGroupMembers([]);
       setModalMode("none");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "建立群組失敗");
+      setError(formatSupabaseError(err, "建立群組失敗"));
     }
   }
 

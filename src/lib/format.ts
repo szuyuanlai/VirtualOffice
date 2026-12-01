@@ -82,3 +82,56 @@ export function formatDuration(seconds: number): string {
   const secs = s % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
+
+interface SupabaseLikeError {
+  message?: string;
+  code?: string;
+  details?: string | null;
+  hint?: string | null;
+}
+
+/**
+ * Extracts a concrete, user-visible error message from Supabase PostgrestError,
+ * AuthError, native Error, or unknown thrown values.
+ * Note: Supabase PostgrestError is a plain object, NOT `instanceof Error`.
+ */
+export function formatSupabaseError(err: unknown, fallback: string): string {
+  if (!err) return fallback;
+  if (typeof err === "string") return err.trim() || fallback;
+
+  if (typeof err === "object") {
+    const e = err as SupabaseLikeError;
+    const rawMsg = typeof e.message === "string" ? e.message.trim() : "";
+    const code = typeof e.code === "string" ? e.code.trim() : "";
+    const details = typeof e.details === "string" ? e.details.trim() : "";
+    const hint = typeof e.hint === "string" ? e.hint.trim() : "";
+
+    let guidance = "";
+    if (code === "PGRST202" || code === "42883") {
+      guidance =
+        "（資料庫尚未建立或更新 RPC 函式，請至 Supabase SQL Editor 執行 supabase/fix_create_workspace.sql）";
+    } else if (code === "42P01") {
+      guidance =
+        "（資料庫資料表尚未建立，請先至 Supabase SQL Editor 執行 supabase/schema.sql）";
+    } else if (code === "42501") {
+      guidance =
+        "（RLS 或函式執行權限不足，請至 Supabase SQL Editor 執行 supabase/fix_create_workspace.sql）";
+    } else if (code === "23503") {
+      guidance =
+        "（外鍵關聯錯誤：使用者個人資料尚未同步至 public.profiles，請重新整理或執行修正 SQL）";
+    }
+
+    const parts: string[] = [];
+    if (rawMsg) parts.push(rawMsg);
+    if (code) parts.push(`[錯誤代碼: ${code}]`);
+    if (details && details !== rawMsg) parts.push(`細節: ${details}`);
+    if (hint) parts.push(`提示: ${hint}`);
+    if (guidance) parts.push(guidance);
+
+    if (parts.length > 0) {
+      return parts.join(" ");
+    }
+  }
+
+  return fallback;
+}

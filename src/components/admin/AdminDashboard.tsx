@@ -8,6 +8,7 @@ import {
   formatDateTime,
   formatMemberDisplayName,
   formatRoleLabel,
+  formatSupabaseError,
 } from "@/lib/format";
 import type {
   MemberRole,
@@ -164,10 +165,7 @@ export function AdminDashboard({
       setShowPassword(true);
       flashBanner("success", "已成功重設公司加入密碼！舊密碼立即失效。");
     } catch (err) {
-      flashBanner(
-        "error",
-        err instanceof Error ? err.message : "重設密碼失敗"
-      );
+      flashBanner("error", formatSupabaseError(err, "重設密碼失敗"));
     } finally {
       setResettingPw(false);
     }
@@ -186,7 +184,7 @@ export function AdminDashboard({
         `已核准「${member.display_name}」加入，預設進入共享流動工位區（Lounge）。`
       );
     } catch (err) {
-      flashBanner("error", err instanceof Error ? err.message : "審核失敗");
+      flashBanner("error", formatSupabaseError(err, "審核失敗"));
     } finally {
       setBusyId(null);
     }
@@ -202,7 +200,7 @@ export function AdminDashboard({
       await reloadMembers();
       flashBanner("success", `已拒絕「${member.display_name}」的加入申請。`);
     } catch (err) {
-      flashBanner("error", err instanceof Error ? err.message : "操作失敗");
+      flashBanner("error", formatSupabaseError(err, "操作失敗"));
     } finally {
       setBusyId(null);
     }
@@ -230,7 +228,7 @@ export function AdminDashboard({
       }
       setSwapSourceMemberId(null);
     } catch (err) {
-      flashBanner("error", err instanceof Error ? err.message : "座位指派失敗");
+      flashBanner("error", formatSupabaseError(err, "座位指派失敗"));
     } finally {
       setBusyId(null);
     }
@@ -252,7 +250,7 @@ export function AdminDashboard({
       await reloadMembers();
       flashBanner("success", `已更新「${member.display_name}」的職位與直屬主管。`);
     } catch (err) {
-      flashBanner("error", err instanceof Error ? err.message : "更新職位失敗");
+      flashBanner("error", formatSupabaseError(err, "更新職位失敗"));
     } finally {
       setBusyId(null);
     }
@@ -294,7 +292,7 @@ export function AdminDashboard({
         `已為「${target.display_name}」完成軟離職：座位已釋出並強制中斷即時連線，歷史訊息保留為「${target.display_name}（已離職）」。`
       );
     } catch (err) {
-      flashBanner("error", err instanceof Error ? err.message : "軟離職失敗");
+      flashBanner("error", formatSupabaseError(err, "軟離職失敗"));
     } finally {
       setBusyId(null);
     }

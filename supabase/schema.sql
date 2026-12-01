@@ -454,6 +454,21 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.is_workspace_member_any_status(p_workspace_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.workspace_members
+    WHERE workspace_id = p_workspace_id
+      AND user_id = auth.uid()
+  );
+$$;
+
 CREATE OR REPLACE FUNCTION public.is_channel_member(p_channel_id UUID)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -499,7 +514,7 @@ CREATE OR REPLACE FUNCTION public.create_workspace(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, auth
 AS $$
 DECLARE
   v_uid UUID := auth.uid();
@@ -509,23 +524,50 @@ DECLARE
   v_channel_id UUID;
   v_invite_code TEXT;
   v_password TEXT;
+  v_display_name TEXT;
   v_attempts INT := 0;
 BEGIN
   IF v_uid IS NULL THEN
-    RAISE EXCEPTION '請先登入';
+    RAISE EXCEPTION '尚未登入或登入狀態已過期，請重新登入後再試';
   END IF;
 
   IF p_name IS NULL OR char_length(trim(p_name)) < 1 THEN
     RAISE EXCEPTION '請輸入公司名稱';
   END IF;
 
-  -- Ensure profile exists even if auth user pre-dated trigger
-  INSERT INTO public.profiles (id, email, full_name)
-  SELECT u.id, u.email, COALESCE(u.raw_user_meta_data ->> 'full_name', split_part(u.email, '@', 1), '創辦人')
-  FROM auth.users u WHERE u.id = v_uid
-  ON CONFLICT (id) DO NOTHING;
+  -- Ensure profile exists even if auth user pre-dated trigger or Google OAuth metadata varied
+  INSERT INTO public.profiles (id, email, full_name, avatar_url, avatar_color)
+  SELECT
+    u.id,
+    u.email,
+    COALESCE(
+      NULLIF(trim(u.raw_user_meta_data ->> 'full_name'), ''),
+      NULLIF(trim(u.raw_user_meta_data ->> 'name'), ''),
+      NULLIF(split_part(COALESCE(u.email, ''), '@', 1), ''),
+      '創辦人'
+    ),
+    COALESCE(
+      NULLIF(trim(u.raw_user_meta_data ->> 'avatar_url'), ''),
+      NULLIF(trim(u.raw_user_meta_data ->> 'picture'), '')
+    ),
+    (ARRAY[
+      '#6366f1', '#ec4899', '#14b8a6', '#f59e0b',
+      '#8b5cf6', '#06b6d4', '#10b981', '#f97316', '#3b82f6'
+    ])[1 + (abs(hashtext(u.id::text)) % 9)]
+  FROM auth.users u
+  WHERE u.id = v_uid
+  ON CONFLICT (id) DO UPDATE
+    SET email = COALESCE(EXCLUDED.email, public.profiles.email),
+        full_name = COALESCE(NULLIF(trim(public.profiles.full_name), ''), EXCLUDED.full_name),
+        avatar_url = COALESCE(public.profiles.avatar_url, EXCLUDED.avatar_url),
+        updated_at = NOW();
 
   SELECT * INTO v_profile FROM public.profiles WHERE id = v_uid;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '找不到使用者個人資料（profiles），請重新登入後重試';
+  END IF;
+
+  v_display_name := COALESCE(NULLIF(trim(v_profile.full_name), ''), '創辦人');
 
   -- Generate unique invite code (VO-XXXXXX)
   LOOP
@@ -551,7 +593,7 @@ BEGIN
     status_note, is_clocked_in, approved_at
   )
   VALUES (
-    v_workspace.id, v_uid, 'owner', 'active', 'SEAT-01', v_profile.full_name,
+    v_workspace.id, v_uid, 'owner', 'active', 'SEAT-01', v_display_name,
     '在線工作中', TRUE, NOW()
   )
   RETURNING * INTO v_member;
@@ -586,7 +628,7 @@ CREATE OR REPLACE FUNCTION public.join_workspace_with_code(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, auth
 AS $$
 DECLARE
   v_uid UUID := auth.uid();
@@ -595,17 +637,40 @@ DECLARE
   v_secret public.workspace_secrets%ROWTYPE;
   v_existing public.workspace_members%ROWTYPE;
   v_member public.workspace_members%ROWTYPE;
+  v_display_name TEXT;
 BEGIN
   IF v_uid IS NULL THEN
-    RAISE EXCEPTION '請先登入';
+    RAISE EXCEPTION '尚未登入或登入狀態已過期，請重新登入後再試';
   END IF;
 
-  INSERT INTO public.profiles (id, email, full_name)
-  SELECT u.id, u.email, COALESCE(u.raw_user_meta_data ->> 'full_name', split_part(u.email, '@', 1), '新成員')
-  FROM auth.users u WHERE u.id = v_uid
-  ON CONFLICT (id) DO NOTHING;
+  INSERT INTO public.profiles (id, email, full_name, avatar_url, avatar_color)
+  SELECT
+    u.id,
+    u.email,
+    COALESCE(
+      NULLIF(trim(u.raw_user_meta_data ->> 'full_name'), ''),
+      NULLIF(trim(u.raw_user_meta_data ->> 'name'), ''),
+      NULLIF(split_part(COALESCE(u.email, ''), '@', 1), ''),
+      '新成員'
+    ),
+    COALESCE(
+      NULLIF(trim(u.raw_user_meta_data ->> 'avatar_url'), ''),
+      NULLIF(trim(u.raw_user_meta_data ->> 'picture'), '')
+    ),
+    (ARRAY[
+      '#6366f1', '#ec4899', '#14b8a6', '#f59e0b',
+      '#8b5cf6', '#06b6d4', '#10b981', '#f97316', '#3b82f6'
+    ])[1 + (abs(hashtext(u.id::text)) % 9)]
+  FROM auth.users u
+  WHERE u.id = v_uid
+  ON CONFLICT (id) DO UPDATE
+    SET email = COALESCE(EXCLUDED.email, public.profiles.email),
+        full_name = COALESCE(NULLIF(trim(public.profiles.full_name), ''), EXCLUDED.full_name),
+        avatar_url = COALESCE(public.profiles.avatar_url, EXCLUDED.avatar_url),
+        updated_at = NOW();
 
   SELECT * INTO v_profile FROM public.profiles WHERE id = v_uid;
+  v_display_name := COALESCE(NULLIF(trim(v_profile.full_name), ''), '新成員');
 
   SELECT * INTO v_workspace
   FROM public.workspaces
@@ -651,7 +716,7 @@ BEGIN
     workspace_id, user_id, role, status, seat_id, display_name, is_clocked_in
   )
   VALUES (
-    v_workspace.id, v_uid, 'member', 'pending', NULL, v_profile.full_name, FALSE
+    v_workspace.id, v_uid, 'member', 'pending', NULL, v_display_name, FALSE
   )
   RETURNING * INTO v_member;
 
@@ -1094,12 +1159,14 @@ DROP POLICY IF EXISTS "workspaces_select_member_or_pending" ON public.workspaces
 CREATE POLICY "workspaces_select_member_or_pending"
   ON public.workspaces FOR SELECT TO authenticated
   USING (
-    EXISTS (
-      SELECT 1 FROM public.workspace_members wm
-      WHERE wm.workspace_id = workspaces.id
-        AND wm.user_id = auth.uid()
-    )
+    created_by = auth.uid()
+    OR public.is_workspace_member_any_status(id)
   );
+
+DROP POLICY IF EXISTS "workspaces_insert_authenticated" ON public.workspaces;
+CREATE POLICY "workspaces_insert_authenticated"
+  ON public.workspaces FOR INSERT TO authenticated
+  WITH CHECK (created_by = auth.uid());
 
 DROP POLICY IF EXISTS "workspaces_update_owner" ON public.workspaces;
 CREATE POLICY "workspaces_update_owner"
@@ -1359,3 +1426,47 @@ CREATE POLICY "desk_files_delete_self"
     AND public.try_parse_uuid((storage.foldername(name))[2]) IS NOT NULL
     AND public.try_parse_uuid((storage.foldername(name))[2]) = public.get_my_member_id(public.try_parse_uuid((storage.foldername(name))[1]))
   );
+
+-- ----------------------------------------------------------------------------
+-- 9. Backfill Existing Auth Users & Explicit RPC Execute Grants
+-- ----------------------------------------------------------------------------
+INSERT INTO public.profiles (id, email, full_name, avatar_url, avatar_color)
+SELECT
+  u.id,
+  u.email,
+  COALESCE(
+    NULLIF(trim(u.raw_user_meta_data ->> 'full_name'), ''),
+    NULLIF(trim(u.raw_user_meta_data ->> 'name'), ''),
+    NULLIF(split_part(COALESCE(u.email, ''), '@', 1), ''),
+    '新成員'
+  ),
+  COALESCE(
+    NULLIF(trim(u.raw_user_meta_data ->> 'avatar_url'), ''),
+    NULLIF(trim(u.raw_user_meta_data ->> 'picture'), '')
+  ),
+  (ARRAY[
+    '#6366f1', '#ec4899', '#14b8a6', '#f59e0b',
+    '#8b5cf6', '#06b6d4', '#10b981', '#f97316', '#3b82f6'
+  ])[1 + (abs(hashtext(u.id::text)) % 9)]
+FROM auth.users u
+ON CONFLICT (id) DO NOTHING;
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_active_member(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_workspace_owner(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_workspace_member_any_status(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_member_id(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_view_private_desk(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_channel_member(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.create_workspace(TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.join_workspace_with_code(TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.approve_member(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.reject_pending_member(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.soft_offboard_member(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.assign_or_swap_seat(UUID, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.update_member_role_and_manager(UUID, public.member_role, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.reset_workspace_join_password(UUID, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_or_create_direct_channel(UUID, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.create_group_channel(UUID, TEXT, UUID[]) TO authenticated;
+
+NOTIFY pgrst, 'reload schema';

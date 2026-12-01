@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { formatSupabaseError } from "@/lib/format";
+import { ensureUserProfile } from "@/lib/profile-sync";
 import {
   Building2,
   ShieldCheck,
@@ -80,23 +82,28 @@ export default function LoginPage() {
           },
         });
         if (signUpErr) throw signUpErr;
-        if (data.session) {
+        if (data.session && data.user) {
+          await ensureUserProfile(supabase, data.user);
           router.push("/");
           router.refresh();
         } else {
           setNotice("註冊成功！請檢查信箱驗證信，或直接在 Supabase 關閉 Email Confirmation 後登入。");
         }
       } else {
-        const { error: signInErr } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
+        const { data: signInData, error: signInErr } =
+          await supabase.auth.signInWithPassword({
+            email,
+            password,
+          });
         if (signInErr) throw signInErr;
+        if (signInData.user) {
+          await ensureUserProfile(supabase, signInData.user);
+        }
         router.push("/");
         router.refresh();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "驗證失敗，請重試");
+      setError(formatSupabaseError(err, "驗證失敗，請重試"));
     } finally {
       setLoadingEmail(false);
     }

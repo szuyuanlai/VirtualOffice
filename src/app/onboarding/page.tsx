@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
+import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { formatSupabaseError } from "@/lib/format";
+import { ensureUserProfile } from "@/lib/profile-sync";
 import {
   Building2,
   KeyRound,
@@ -14,6 +16,8 @@ import {
   Loader2,
   ArrowRight,
   AlertCircle,
+  CheckCircle2,
+  PauseCircle,
 } from "lucide-react";
 
 interface CreatedWorkspaceInfo {
@@ -21,50 +25,135 @@ interface CreatedWorkspaceInfo {
   workspace_name: string;
   invite_code: string;
   join_password: string;
+  member_id: string;
 }
+
+const JUST_CREATED_STORAGE_KEY = "vo_just_created_workspace";
 
 export default function OnboardingPage() {
   const router = useRouter();
-  const [tab, setTab] = useState<"join" | "create">("join");
+  const [tab, setTab] = useState<"join" | "create">("create");
 
   // Join form
   const [inviteCode, setInviteCode] = useState("");
   const [joinPassword, setJoinPassword] = useState("");
   const [joining, setJoining] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
 
   // Create form
   const [companyName, setCompanyName] = useState("");
   const [customJoinPassword, setCustomJoinPassword] = useState("");
   const [creating, setCreating] = useState(false);
+  const [createStage, setCreateStage] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  // Success & auto-redirect state
   const [createdInfo, setCreatedInfo] = useState<CreatedWorkspaceInfo | null>(
     null
   );
+  const [redirectPaused, setRedirectPaused] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const enterOfficeNow = useCallback(() => {
+    if (redirectTimerRef.current) {
+      clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
+    setRedirecting(true);
+    router.refresh();
+    router.replace("/office");
+    // Hard fallback in case Next.js router cache delays navigation
+    setTimeout(() => {
+      if (window.location.pathname !== "/office") {
+        window.location.assign("/office");
+      }
+    }, 1200);
+  }, [router]);
+
+  // Automatic redirect after successful workspace creation
+  useEffect(() => {
+    if (!createdInfo || redirectPaused) return;
+    redirectTimerRef.current = setTimeout(() => {
+      enterOfficeNow();
+    }, 1600);
+
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+    };
+  }, [createdInfo, redirectPaused, enterOfficeNow]);
 
   async function handleJoin(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    setJoinError(null);
+
+    if (!isSupabaseConfigured()) {
+      setJoinError(
+        "尚未設定 NEXT_PUBLIC_SUPABASE_URL 與 NEXT_PUBLIC_SUPABASE_ANON_KEY 環境變數"
+      );
+      return;
+    }
+
+    const code = inviteCode.trim().toUpperCase();
+    const pw = joinPassword.trim();
+    if (!code || !pw) {
+      setJoinError("請完整輸入公司代碼與加入密碼");
+      return;
+    }
+
     setJoining(true);
     try {
       const supabase = createClient();
+
+      // 1. Verify active session
+      const {
+        data: { user },
+        error: authErr,
+      } = await supabase.auth.getUser();
+      if (authErr) throw authErr;
+      if (!user) {
+        throw new Error("登入狀態已失效，請重新登入後再試");
+      }
+
+      // 2. Auto-upsert public.profiles to prevent FK errors
+      const { error: profileErr } = await ensureUserProfile(supabase, user);
+      if (profileErr) {
+        throw profileErr;
+      }
+
+      // 3. Call atomic SECURITY DEFINER RPC
       const { data, error: rpcErr } = await supabase.rpc(
         "join_workspace_with_code",
         {
-          p_invite_code: inviteCode.trim().toUpperCase(),
-          p_join_password: joinPassword.trim(),
+          p_invite_code: code,
+          p_join_password: pw,
         }
       );
       if (rpcErr) throw rpcErr;
+
       const result = data as { status?: string } | null;
-      if (result?.status === "active") {
-        router.push("/office");
-      } else {
-        router.push("/pending");
+      if (!result) {
+        throw new Error("伺服器未回傳加入結果，請重試");
       }
+
       router.refresh();
+      const targetPath = result.status === "active" ? "/office" : "/pending";
+      router.replace(targetPath);
+      setTimeout(() => {
+        if (window.location.pathname === "/onboarding") {
+          window.location.assign(targetPath);
+        }
+      }, 1000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加入公司失敗，請檢查代碼與密碼");
+      console.error("[VirtualOffice] join_workspace_with_code failed:", err);
+      setJoinError(
+        formatSupabaseError(err, "加入公司失敗，請檢查公司代碼與加入密碼")
+      );
     } finally {
       setJoining(false);
     }
@@ -72,20 +161,96 @@ export default function OnboardingPage() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    setCreateError(null);
+
+    if (!isSupabaseConfigured()) {
+      setCreateError(
+        "尚未設定 NEXT_PUBLIC_SUPABASE_URL 與 NEXT_PUBLIC_SUPABASE_ANON_KEY 環境變數"
+      );
+      return;
+    }
+
+    const trimmedName = companyName.trim();
+    if (!trimmedName) {
+      setCreateError("請輸入公司或團隊名稱");
+      return;
+    }
+
     setCreating(true);
+    setCreateStage("正在驗證登入狀態並同步使用者資料...");
     try {
       const supabase = createClient();
+
+      // 1. Confirm user is authenticated
+      const {
+        data: { user },
+        error: authErr,
+      } = await supabase.auth.getUser();
+      if (authErr) throw authErr;
+      if (!user) {
+        throw new Error("登入狀態已失效，請重新登入後再建立公司");
+      }
+
+      // 2. Auto-upsert public.profiles before writing workspaces / workspace_members
+      const { error: profileErr } = await ensureUserProfile(supabase, user);
+      if (profileErr) {
+        throw profileErr;
+      }
+
+      // 3. Atomically create workspace + owner member + #公司大廳 via SECURITY DEFINER RPC
+      setCreateStage("正在建立公司與初始化 3D 虛擬辦公室...");
       const { data, error: rpcErr } = await supabase.rpc("create_workspace", {
-        p_name: companyName.trim(),
+        p_name: trimmedName,
         p_join_password: customJoinPassword.trim() || null,
       });
       if (rpcErr) throw rpcErr;
-      setCreatedInfo(data as CreatedWorkspaceInfo);
+
+      const created = data as CreatedWorkspaceInfo | null;
+      if (!created || !created.workspace_id || !created.member_id) {
+        throw new Error(
+          "資料庫未回傳有效的公司建立資訊，請確認 Supabase RPC create_workspace 是否已執行修正 SQL"
+        );
+      }
+
+      // 4. Verify membership record is readable by current session before redirecting
+      setCreateStage("正在驗證辦公室權限並準備跳轉...");
+      const { data: verifyMember, error: verifyErr } = await supabase
+        .from("workspace_members")
+        .select("id, status, workspace_id")
+        .eq("id", created.member_id)
+        .maybeSingle();
+
+      if (verifyErr) {
+        throw verifyErr;
+      }
+      if (!verifyMember || verifyMember.status !== "active") {
+        throw new Error(
+          "公司已建立但無法讀取老闆成員權限（可能受 RLS 政策影響），請執行 supabase/fix_create_workspace.sql 後重試"
+        );
+      }
+
+      // 5. Save credentials briefly so /office can also show a copyable welcome banner
+      try {
+        sessionStorage.setItem(
+          JUST_CREATED_STORAGE_KEY,
+          JSON.stringify(created)
+        );
+      } catch {
+        // Ignore storage quota / privacy mode issues
+      }
+
+      // 6. Revalidate Next.js Server Component state and trigger auto-redirect
+      router.refresh();
+      setRedirectPaused(false);
+      setCreatedInfo(created);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "建立公司失敗");
+      console.error("[VirtualOffice] create_workspace failed:", err);
+      setCreateError(
+        formatSupabaseError(err, "建立虛擬辦公室失敗，請稍後再試")
+      );
     } finally {
       setCreating(false);
+      setCreateStage(null);
     }
   }
 
@@ -98,7 +263,7 @@ export default function OnboardingPage() {
   async function handleSignOut() {
     const supabase = createClient();
     await supabase.auth.signOut();
-    router.push("/login");
+    router.replace("/login");
     router.refresh();
   }
 
@@ -133,18 +298,23 @@ export default function OnboardingPage() {
         {createdInfo ? (
           <div className="space-y-5">
             <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5">
-              <p className="text-sm font-semibold text-emerald-300">
-                公司「{createdInfo.workspace_name}」建立成功！
-              </p>
-              <p className="mt-1 text-xs text-emerald-200/80">
-                您已自動指派為老闆（Owner）並入座 SEAT-01。請將以下資訊提供給同仁申請加入，之後亦可於老闆後台隨時查看或一鍵重設密碼。
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+                <CheckCircle2 className="h-5 w-5 shrink-0" />
+                <span>公司「{createdInfo.workspace_name}」建立成功！</span>
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-emerald-200/85">
+                {redirectPaused
+                  ? "已暫停自動跳轉。您可先複製下方代碼與密碼，之後也可於辦公室歡迎列或老闆後台隨時查看。"
+                  : "您已自動指派為老闆（Owner）並入座 SEAT-01，正在自動為您導向虛擬辦公室主畫面..."}
               </p>
             </div>
 
             <div className="space-y-3">
               <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/70 px-4 py-3">
                 <div>
-                  <div className="text-xs text-slate-400">公司代碼 (invite_code)</div>
+                  <div className="text-xs text-slate-400">
+                    公司代碼 (invite_code)
+                  </div>
                   <div className="mt-0.5 font-mono text-lg font-bold tracking-wider text-indigo-300">
                     {createdInfo.invite_code}
                   </div>
@@ -165,7 +335,9 @@ export default function OnboardingPage() {
 
               <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/70 px-4 py-3">
                 <div>
-                  <div className="text-xs text-slate-400">加入密碼 (join_password)</div>
+                  <div className="text-xs text-slate-400">
+                    加入密碼 (join_password)
+                  </div>
                   <div className="mt-0.5 font-mono text-lg font-bold tracking-wider text-amber-300">
                     {createdInfo.join_password}
                   </div>
@@ -185,26 +357,47 @@ export default function OnboardingPage() {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                router.push("/office");
-                router.refresh();
-              }}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-500"
-            >
-              <span>立即進入虛擬辦公室</span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
+            <div className="flex flex-col gap-2.5 sm:flex-row">
+              <button
+                type="button"
+                disabled={redirecting}
+                onClick={enterOfficeNow}
+                className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
+              >
+                {redirecting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>正在進入虛擬辦公室...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>立即進入虛擬辦公室</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </>
+                )}
+              </button>
+
+              {!redirectPaused && !redirecting && (
+                <button
+                  type="button"
+                  onClick={() => setRedirectPaused(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-slate-700 px-4 py-3 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                >
+                  <PauseCircle className="h-4 w-4" />
+                  先停留在這頁
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <>
             <div className="mb-6 grid grid-cols-2 gap-2 rounded-2xl bg-slate-950/80 p-1.5">
               <button
                 type="button"
+                disabled={joining || creating}
                 onClick={() => {
                   setTab("join");
-                  setError(null);
+                  setCreateError(null);
                 }}
                 className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition ${
                   tab === "join"
@@ -217,9 +410,10 @@ export default function OnboardingPage() {
               </button>
               <button
                 type="button"
+                disabled={joining || creating}
                 onClick={() => {
                   setTab("create");
-                  setError(null);
+                  setJoinError(null);
                 }}
                 className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold transition ${
                   tab === "create"
@@ -232,13 +426,6 @@ export default function OnboardingPage() {
               </button>
             </div>
 
-            {error && (
-              <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-3 text-xs text-rose-200">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-                <span>{error}</span>
-              </div>
-            )}
-
             {tab === "join" ? (
               <form onSubmit={handleJoin} className="space-y-4">
                 <div>
@@ -248,10 +435,14 @@ export default function OnboardingPage() {
                   <input
                     type="text"
                     required
+                    disabled={joining}
                     value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value)}
+                    onChange={(e) => {
+                      setInviteCode(e.target.value);
+                      if (joinError) setJoinError(null);
+                    }}
                     placeholder="例如：VO-8F2K9A"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 font-mono text-sm uppercase tracking-wider text-white placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 font-mono text-sm uppercase tracking-wider text-white placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                   />
                 </div>
 
@@ -264,10 +455,14 @@ export default function OnboardingPage() {
                     <input
                       type="password"
                       required
+                      disabled={joining}
                       value={joinPassword}
-                      onChange={(e) => setJoinPassword(e.target.value)}
+                      onChange={(e) => {
+                        setJoinPassword(e.target.value);
+                        if (joinError) setJoinError(null);
+                      }}
                       placeholder="請向公司老闆索取加入密碼"
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950/80 py-3 pl-10 pr-4 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950/80 py-3 pl-10 pr-4 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                     />
                   </div>
                 </div>
@@ -276,13 +471,31 @@ export default function OnboardingPage() {
                   驗證通過後將送出加入申請，待老闆審核通過即可進入共享流動工位區或專屬座位。
                 </p>
 
+                {/* Concrete error banner directly above submit button */}
+                {joinError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs leading-relaxed text-rose-100"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <div className="min-w-0 break-words">
+                      <div className="font-semibold text-rose-200">
+                        加入公司失敗
+                      </div>
+                      <div className="mt-0.5">{joinError}</div>
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={joining}
-                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {joining && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>驗證並送出加入申請</span>
+                  <span>
+                    {joining ? "驗證代碼與送出申請中..." : "驗證並送出加入申請"}
+                  </span>
                 </button>
               </form>
             ) : (
@@ -294,11 +507,15 @@ export default function OnboardingPage() {
                   <input
                     type="text"
                     required
+                    disabled={creating}
                     maxLength={80}
                     value={companyName}
-                    onChange={(e) => setCompanyName(e.target.value)}
+                    onChange={(e) => {
+                      setCompanyName(e.target.value);
+                      if (createError) setCreateError(null);
+                    }}
                     placeholder="例如：星辰數位科技有限公司"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                   />
                 </div>
 
@@ -308,10 +525,14 @@ export default function OnboardingPage() {
                   </label>
                   <input
                     type="text"
+                    disabled={creating}
                     value={customJoinPassword}
-                    onChange={(e) => setCustomJoinPassword(e.target.value)}
+                    onChange={(e) => {
+                      setCustomJoinPassword(e.target.value);
+                      if (createError) setCreateError(null);
+                    }}
                     placeholder="選填，留空則系統隨機產生 8 碼密碼"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                   />
                 </div>
 
@@ -320,13 +541,33 @@ export default function OnboardingPage() {
                   個共享流動工位區（Lounge）、多人會議室與「# 公司大廳」群組頻道。
                 </p>
 
+                {/* Concrete error banner directly above submit button */}
+                {createError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-xs leading-relaxed text-rose-100"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <div className="min-w-0 break-words">
+                      <div className="font-semibold text-rose-200">
+                        建立虛擬辦公室失敗
+                      </div>
+                      <div className="mt-0.5">{createError}</div>
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={creating}
-                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {creating && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>建立虛擬辦公室</span>
+                  <span>
+                    {creating
+                      ? createStage || "建立虛擬辦公室中..."
+                      : "建立虛擬辦公室"}
+                  </span>
                 </button>
               </form>
             )}

@@ -28,10 +28,14 @@ import { MeetingRoomPanel } from "@/components/rtc/MeetingRoomPanel";
 import type { Workspace, WorkspaceMember } from "@/types/database";
 import {
   Building2,
+  Check,
+  Copy,
   Loader2,
   LogOut,
+  Sparkles,
   Users,
   VolumeX,
+  X,
 } from "lucide-react";
 
 const OfficeScene3D = dynamic(
@@ -95,6 +99,41 @@ export function OfficeWorkspace({
   const [chatOpen, setChatOpen] = useState(false);
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
   const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
+  const [welcomeCreds, setWelcomeCreds] = useState<{
+    workspace_id: string;
+    workspace_name: string;
+    invite_code: string;
+    join_password: string;
+  } | null>(null);
+  const [copiedWelcome, setCopiedWelcome] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("vo_just_created_workspace");
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        workspace_id?: string;
+        workspace_name?: string;
+        invite_code?: string;
+        join_password?: string;
+      };
+      if (
+        parsed.workspace_id === workspace.id &&
+        parsed.invite_code &&
+        parsed.join_password
+      ) {
+        setWelcomeCreds({
+          workspace_id: parsed.workspace_id,
+          workspace_name: parsed.workspace_name || workspace.name,
+          invite_code: parsed.invite_code,
+          join_password: parsed.join_password,
+        });
+      }
+      sessionStorage.removeItem("vo_just_created_workspace");
+    } catch {
+      // Ignore storage read error
+    }
+  }, [workspace.id, workspace.name]);
 
   const currentZone = useMemo(
     () => detectZone(myPosition[0], myPosition[1]),
@@ -432,6 +471,69 @@ export function OfficeWorkspace({
           </button>
         </div>
       </header>
+
+      {/* One-time Welcome Banner showing newly created invite_code & join_password */}
+      {welcomeCreds && (
+        <div className="fixed top-20 left-1/2 z-30 w-[92vw] max-w-lg -translate-x-1/2 rounded-3xl border border-emerald-500/35 bg-slate-900/95 p-4 shadow-2xl backdrop-blur-xl">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+              <Sparkles className="h-4 w-4" />
+              <span>歡迎來到「{welcomeCreds.workspace_name}」！邀請資訊如下：</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWelcomeCreds(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(welcomeCreds.invite_code);
+                setCopiedWelcome("code");
+                setTimeout(() => setCopiedWelcome(null), 1600);
+              }}
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-left hover:border-indigo-500/40"
+            >
+              <div>
+                <div className="text-[10px] text-slate-400">公司代碼</div>
+                <div className="font-mono font-bold text-indigo-300">
+                  {welcomeCreds.invite_code}
+                </div>
+              </div>
+              {copiedWelcome === "code" ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 text-slate-400" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(welcomeCreds.join_password);
+                setCopiedWelcome("pw");
+                setTimeout(() => setCopiedWelcome(null), 1600);
+              }}
+              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-left hover:border-amber-500/40"
+            >
+              <div>
+                <div className="text-[10px] text-slate-400">加入密碼</div>
+                <div className="font-mono font-bold text-amber-300">
+                  {welcomeCreds.join_password}
+                </div>
+              </div>
+              {copiedWelcome === "pw" ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 text-slate-400" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Viewport: 3D Virtual Office OR Zero-WebGL Power Saver UI */}
       <main className="h-full w-full">
