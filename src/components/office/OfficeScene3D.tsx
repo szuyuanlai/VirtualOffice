@@ -11,8 +11,8 @@ import {
   SEAT_ANCHORS,
   type SeatAnchor,
 } from "@/lib/office-layout";
+import { getStatusIndicator } from "@/lib/format";
 import type {
-  PresenceStatus,
   PresenceUserState,
   SeatId,
   WorkspaceMember,
@@ -25,34 +25,23 @@ interface OfficeScene3DProps {
   teleportSeq: number;
   peers: Record<string, PresenceUserState>;
   activeProjectionStream: MediaStream | null;
-  activeProjectionPresenter: string | null;
+  hideHtmlOverlays: boolean;
   onMovePosition: (nextPos: [number, number]) => void;
   onClickDesk: (member: WorkspaceMember) => void;
   onClickColleague: (member: WorkspaceMember) => void;
-}
-
-function getStatusColor(status: PresenceStatus): string {
-  switch (status) {
-    case "online":
-      return "#34d399";
-    case "dnd":
-      return "#f59e0b";
-    case "in_meeting":
-      return "#38bdf8";
-    case "away":
-      return "#94a3b8";
-  }
 }
 
 function DeskUnit({
   anchor,
   occupant,
   isMine,
+  hideHtmlOverlays,
   onClickDesk,
 }: {
   anchor: SeatAnchor;
   occupant?: WorkspaceMember;
   isMine: boolean;
+  hideHtmlOverlays: boolean;
   onClickDesk: (member: WorkspaceMember) => void;
 }) {
   const [hovered, setHovered] = useState(false);
@@ -148,18 +137,21 @@ function DeskUnit({
           </mesh>
         )}
 
-        {/* Seat ID floor plate */}
-        <Html
-          position={[0, 0.08, -0.72]}
-          center
-          distanceFactor={18}
-          style={{ pointerEvents: "none" }}
-        >
-          <div className="rounded bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9px] whitespace-nowrap text-slate-400">
-            {anchor.id}
-            {occupant ? ` · ${occupant.display_name}` : " · 空位"}
-          </div>
-        </Html>
+        {/* Hover-only seat label (hidden whenever any Modal is open, low z-index) */}
+        {hovered && !hideHtmlOverlays && (
+          <Html
+            position={[0, 1.68, -0.2]}
+            center
+            distanceFactor={16}
+            zIndexRange={[10, 0]}
+            style={{ pointerEvents: "none" }}
+          >
+            <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] whitespace-nowrap text-slate-200 shadow-lg">
+              {anchor.id}
+              {occupant ? ` · ${occupant.display_name}` : " · 空位"}
+            </div>
+          </Html>
+        )}
       </group>
 
       {/* Office Chair */}
@@ -189,10 +181,8 @@ function DeskUnit({
 
 function ProjectionScreen3D({
   stream,
-  presenterName,
 }: {
   stream: MediaStream | null;
-  presenterName: string | null;
 }) {
   const [videoTexture, setVideoTexture] = useState<THREE.VideoTexture | null>(
     null
@@ -244,20 +234,6 @@ function ProjectionScreen3D({
           />
         )}
       </mesh>
-
-      {/* Screen status label */}
-      <Html
-        position={[0, 1.75, 0.1]}
-        center
-        distanceFactor={16}
-        style={{ pointerEvents: "none" }}
-      >
-        <div className="rounded-full border border-cyan-500/40 bg-slate-950/85 px-2.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-cyan-300 shadow">
-          {presenterName
-            ? `虛擬投影幕 · ${presenterName}`
-            : "虛擬投影幕（進入會議室解鎖分享）"}
-        </div>
-      </Html>
     </group>
   );
 }
@@ -267,20 +243,20 @@ function Avatar3D({
   z,
   displayName,
   color,
-  status,
   statusNote,
   isDnd,
   isSelf,
+  hideHtmlOverlays,
   onClick,
 }: {
   x: number;
   z: number;
   displayName: string;
   color: string;
-  status: PresenceStatus;
   statusNote: string;
   isDnd: boolean;
   isSelf: boolean;
+  hideHtmlOverlays: boolean;
   onClick?: () => void;
 }) {
   const groupRef = useRef<THREE.Group | null>(null);
@@ -306,7 +282,7 @@ function Avatar3D({
     }
   });
 
-  const ledColor = getStatusColor(status);
+  const indicator = getStatusIndicator(isDnd, statusNote);
 
   return (
     <group
@@ -334,7 +310,7 @@ function Avatar3D({
       <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[0.42, 0.52, 24]} />
         <meshBasicMaterial
-          color={isSelf ? "#818cf8" : hovered ? "#34d399" : ledColor}
+          color={isSelf ? "#818cf8" : hovered ? "#34d399" : indicator.hex}
           transparent
           opacity={isSelf || hovered ? 0.9 : 0.45}
         />
@@ -363,36 +339,38 @@ function Avatar3D({
         <meshStandardMaterial color="#0f172a" roughness={0.2} />
       </mesh>
 
-      {/* Overhead Floating Name + Status Light + Note */}
-      <Html
-        position={[0, 1.98, 0]}
-        center
-        distanceFactor={15}
-        style={{ pointerEvents: "none" }}
-      >
-        <div className="flex flex-col items-center gap-0.5 select-none">
-          <div className="flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg">
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: ledColor }}
-            />
-            <span>
-              {displayName}
-              {isSelf ? " (我)" : ""}
-            </span>
-            {isDnd && (
-              <span className="rounded bg-amber-500/25 px-1 text-[9px] text-amber-300">
-                勿擾
+      {/* Overhead Floating Name + Unified Status Light + Note (low zIndexRange, hidden when Modal open) */}
+      {!hideHtmlOverlays && (
+        <Html
+          position={[0, 1.98, 0]}
+          center
+          distanceFactor={15}
+          zIndexRange={[10, 0]}
+          style={{ pointerEvents: "none" }}
+        >
+          <div className="flex flex-col items-center gap-0.5 select-none">
+            <div className="flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-950/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-lg">
+              <span
+                className={`h-2 w-2 rounded-full ${indicator.dotClass}`}
+              />
+              <span>
+                {displayName}
+                {isSelf ? " (我)" : ""}
               </span>
+              {isDnd && (
+                <span className="rounded bg-red-500/25 px-1 text-[9px] text-red-300">
+                  勿擾
+                </span>
+              )}
+            </div>
+            {statusNote && (
+              <div className="max-w-[140px] truncate rounded-md bg-slate-900/80 px-1.5 py-0.5 text-[9px] text-slate-300">
+                {statusNote}
+              </div>
             )}
           </div>
-          {statusNote && (
-            <div className="max-w-[140px] truncate rounded-md bg-slate-900/80 px-1.5 py-0.5 text-[9px] text-slate-300">
-              {statusNote}
-            </div>
-          )}
-        </div>
-      </Html>
+        </Html>
+      )}
     </group>
   );
 }
@@ -404,7 +382,7 @@ function OfficeWorld({
   teleportSeq,
   peers,
   activeProjectionStream,
-  activeProjectionPresenter,
+  hideHtmlOverlays,
   onMovePosition,
   onClickDesk,
   onClickColleague,
@@ -589,11 +567,6 @@ function OfficeWorld({
         <planeGeometry args={[16.2, 9.8]} />
         <meshStandardMaterial color="#162033" roughness={0.95} />
       </mesh>
-      <Html position={[-11.0, 0.15, -7.4]} style={{ pointerEvents: "none" }}>
-        <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap text-indigo-300">
-          專屬辦公區 (10 席)
-        </span>
-      </Html>
 
       {SEAT_ANCHORS.map((anchor) => {
         const occ = occupantBySeat.get(anchor.id);
@@ -603,6 +576,7 @@ function OfficeWorld({
             anchor={anchor}
             occupant={occ}
             isMine={occ?.id === currentMember.id}
+            hideHtmlOverlays={hideHtmlOverlays}
             onClickDesk={onClickDesk}
           />
         );
@@ -626,12 +600,6 @@ function OfficeWorld({
           />
           <meshStandardMaterial color="#0f292b" roughness={0.9} />
         </mesh>
-
-        <Html position={[-11.6, 0.2, 3.6]} style={{ pointerEvents: "none" }}>
-          <span className="rounded bg-teal-500/25 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap text-teal-200">
-            共享流動工位區 (Lounge)
-          </span>
-        </Html>
 
         {/* Lounge Sofas */}
         <mesh position={[-9.5, 0.35, 7.6]} castShadow receiveShadow>
@@ -723,12 +691,6 @@ function OfficeWorld({
           />
         </mesh>
 
-        <Html position={[5.6, 0.2, 8.0]} style={{ pointerEvents: "none" }}>
-          <span className="rounded bg-cyan-500/25 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap text-cyan-200">
-            多人語音會議室 (進入解鎖語音與投影)
-          </span>
-        </Html>
-
         {/* Large Conference Table */}
         <mesh position={[9.1, 0.76, -1.2]} castShadow receiveShadow>
           <boxGeometry args={[3.4, 0.1, 7.2]} />
@@ -744,10 +706,7 @@ function OfficeWorld({
         </mesh>
 
         {/* Live 3D Virtual Projection Screen */}
-        <ProjectionScreen3D
-          stream={activeProjectionStream}
-          presenterName={activeProjectionPresenter}
-        />
+        <ProjectionScreen3D stream={activeProjectionStream} />
       </group>
 
       {/* Floor Click Target Ripple */}
@@ -767,10 +726,10 @@ function OfficeWorld({
         z={myPosition[1]}
         displayName={currentMember.display_name}
         color={currentMember.profiles?.avatar_color || "#6366f1"}
-        status={myPeer?.status ?? (currentMember.is_dnd ? "dnd" : "online")}
         statusNote={myPeer?.statusNote ?? currentMember.status_note}
         isDnd={myPeer?.isDnd ?? currentMember.is_dnd}
         isSelf
+        hideHtmlOverlays={hideHtmlOverlays}
       />
 
       {/* Online Colleagues Avatars */}
@@ -783,10 +742,10 @@ function OfficeWorld({
             z={peer.z}
             displayName={peer.displayName}
             color={peer.avatarColor}
-            status={peer.status}
             statusNote={peer.statusNote}
             isDnd={peer.isDnd}
             isSelf={false}
+            hideHtmlOverlays={hideHtmlOverlays}
             onClick={mem ? () => onClickColleague(mem) : undefined}
           />
         );
@@ -808,7 +767,7 @@ function OfficeWorld({
 
 export function OfficeScene3D(props: OfficeScene3DProps) {
   return (
-    <div className="h-full w-full">
+    <div className="relative z-0 h-full w-full isolate">
       <Canvas
         shadows
         dpr={[1, 1.75]}

@@ -15,6 +15,8 @@ import {
 import { useOfficePresence } from "@/hooks/useOfficePresence";
 import { useChatSystem } from "@/hooks/useChatSystem";
 import { useWebRTC } from "@/hooks/useWebRTC";
+import { formatRoleLabel, getStatusIndicator } from "@/lib/format";
+import { UserAvatar } from "@/components/common/UserAvatar";
 import { PowerSaverView } from "./PowerSaverView";
 import { HudToolbar } from "./HudToolbar";
 import { VirtualDeskModal } from "./VirtualDeskModal";
@@ -55,12 +57,14 @@ interface OfficeWorkspaceProps {
   workspace: Workspace;
   initialCurrentMember: WorkspaceMember;
   initialMembers: WorkspaceMember[];
+  authAvatarUrl?: string | null;
 }
 
 export function OfficeWorkspace({
   workspace,
   initialCurrentMember,
   initialMembers,
+  authAvatarUrl = null,
 }: OfficeWorkspaceProps) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -89,7 +93,6 @@ export function OfficeWorkspace({
   const [statusNote, setStatusNote] = useState(
     initialCurrentMember.status_note || "在線工作中"
   );
-  const [pomodoroSecLeft, setPomodoroSecLeft] = useState<number | null>(null);
 
   // Modals & Drawers
   const [deskTargetId, setDeskTargetId] = useState<string | null>(null);
@@ -290,33 +293,6 @@ export function OfficeWorkspace({
     [currentMember.id, supabase]
   );
 
-  // Pomodoro Focus Timer countdown
-  useEffect(() => {
-    if (pomodoroSecLeft === null) return;
-    if (pomodoroSecLeft <= 0) {
-      setPomodoroSecLeft(null);
-      void handleUpdateStatus("在線工作中", false);
-      return;
-    }
-    const timer = setTimeout(() => {
-      setPomodoroSecLeft((prev) => (prev !== null ? prev - 1 : null));
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [handleUpdateStatus, pomodoroSecLeft]);
-
-  const handleStartPomodoro = useCallback(
-    (minutes: number) => {
-      setPomodoroSecLeft(minutes * 60);
-      void handleUpdateStatus(`番茄鐘專注中 (${minutes}m)`, true);
-    },
-    [handleUpdateStatus]
-  );
-
-  const handleStopPomodoro = useCallback(() => {
-    setPomodoroSecLeft(null);
-    void handleUpdateStatus("在線工作中", false);
-  }, [handleUpdateStatus]);
-
   // Quick Teleport
   const handleTeleport = useCallback(
     (target: "seat" | "lounge" | "meeting_room") => {
@@ -429,6 +405,21 @@ export function OfficeWorkspace({
     [activeMembers, colleaguePopoverId]
   );
 
+  const myStatusIndicator = useMemo(
+    () => getStatusIndicator(isDnd, statusNote),
+    [isDnd, statusNote]
+  );
+
+  const myAvatarUrl = currentMember.profiles?.avatar_url || authAvatarUrl;
+
+  const hasOpenModal = Boolean(
+    deskTargetMember ||
+      colleaguePopoverMember ||
+      attendanceModalOpen ||
+      !isClockedIn ||
+      webrtc.incomingCall
+  );
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-slate-950 select-none">
       {/* Top Floating Workspace Header */}
@@ -453,19 +444,46 @@ export function OfficeWorkspace({
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2">
-          <div className="hidden items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-300 backdrop-blur-xl sm:flex">
+          <div className="hidden items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-300 backdrop-blur-xl lg:flex">
             <VolumeX className="h-3.5 w-3.5 text-slate-400" />
             <span>全場預設靜音</span>
           </div>
-          <div className="flex items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-200 backdrop-blur-xl">
+          <div className="hidden items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-200 backdrop-blur-xl sm:flex">
             <Users className="h-3.5 w-3.5 text-emerald-400" />
             <span>{onlineList.length} 人在線</span>
           </div>
+
+          {/* Logged-in User Google Avatar + Name + Role Badge */}
+          <button
+            type="button"
+            onClick={() => setDeskTargetId(currentMember.id)}
+            title="檢視我的虛擬辦公桌"
+            className="flex items-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/90 py-1.5 pr-3 pl-1.5 text-left shadow-lg backdrop-blur-xl transition hover:border-indigo-500/40 hover:bg-slate-800/90"
+          >
+            <UserAvatar
+              name={currentMember.display_name}
+              avatarUrl={myAvatarUrl}
+              avatarColor={currentMember.profiles?.avatar_color}
+              sizeClass="h-8 w-8"
+              textClass="text-xs"
+              statusDotClass={myStatusIndicator.dotClass}
+            />
+            <div className="hidden leading-tight sm:block">
+              <div className="max-w-[110px] truncate text-xs font-semibold text-white">
+                {currentMember.display_name}
+              </div>
+              <div className="text-[10px] text-slate-400">
+                {formatRoleLabel(currentMember.role)}
+                {currentMember.seat_id ? ` · ${currentMember.seat_id}` : ""}
+              </div>
+            </div>
+          </button>
+
           <button
             type="button"
             onClick={handleSignOut}
             title="登出帳號"
-            className="rounded-2xl border border-slate-800 bg-slate-900/85 p-2 text-slate-400 backdrop-blur-xl transition hover:bg-slate-800 hover:text-white"
+            className="rounded-2xl border border-slate-800 bg-slate-900/85 p-2.5 text-slate-400 backdrop-blur-xl transition hover:bg-slate-800 hover:text-white"
           >
             <LogOut className="h-4 w-4" />
           </button>
@@ -557,7 +575,7 @@ export function OfficeWorkspace({
             teleportSeq={teleportSeq}
             peers={peers}
             activeProjectionStream={webrtc.activeProjectionStream}
-            activeProjectionPresenter={webrtc.activeProjectionPresenter}
+            hideHtmlOverlays={hasOpenModal}
             onMovePosition={setMyPosition}
             onClickDesk={(m) => setDeskTargetId(m.id)}
             onClickColleague={(m) => setColleaguePopoverId(m.id)}
@@ -625,6 +643,7 @@ export function OfficeWorkspace({
           workspaceId={workspace.id}
           currentMember={currentMember}
           targetMember={deskTargetMember}
+          livePresence={peers[deskTargetMember.id]}
           onClose={() => setDeskTargetId(null)}
           onStartDM={(id) => void handleStartDM(id)}
           onStartCall={handleStartPrivateCall}
@@ -682,10 +701,7 @@ export function OfficeWorkspace({
           onTogglePowerSaver={() => setPowerSaver((v) => !v)}
           isDnd={isDnd}
           statusNote={statusNote}
-          pomodoroSecLeft={pomodoroSecLeft}
           onUpdateStatus={handleUpdateStatus}
-          onStartPomodoro={handleStartPomodoro}
-          onStopPomodoro={handleStopPomodoro}
           onTeleport={handleTeleport}
           onOpenMyDesk={() => setDeskTargetId(currentMember.id)}
           onClockOut={() => void handleClockOut()}

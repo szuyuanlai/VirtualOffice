@@ -9,11 +9,14 @@ import {
   formatMemberDisplayName,
   formatRoleLabel,
   formatSupabaseError,
+  getStatusIndicator,
 } from "@/lib/format";
+import { UserAvatar } from "@/components/common/UserAvatar";
 import type {
   DeskEvent,
   DeskSubmission,
   DeskTodo,
+  PresenceUserState,
   WorkspaceMember,
 } from "@/types/database";
 import {
@@ -41,6 +44,7 @@ interface VirtualDeskModalProps {
   workspaceId: string;
   currentMember: WorkspaceMember;
   targetMember: WorkspaceMember;
+  livePresence?: PresenceUserState;
   onClose: () => void;
   onStartDM: (memberId: string) => void;
   onStartCall: (memberId: string, name: string) => void;
@@ -51,6 +55,7 @@ export function VirtualDeskModal({
   workspaceId,
   currentMember,
   targetMember,
+  livePresence,
   onClose,
   onStartDM,
   onStartCall,
@@ -62,6 +67,11 @@ export function VirtualDeskModal({
     currentMember,
     targetMember
   );
+
+  const effectiveDnd = livePresence?.isDnd ?? targetMember.is_dnd;
+  const effectiveStatusNote =
+    livePresence?.statusNote ?? (targetMember.status_note || "在線工作中");
+  const statusIndicator = getStatusIndicator(effectiveDnd, effectiveStatusNote);
 
   const [tab, setTab] = useState<"todos" | "calendar" | "files">("todos");
   const [loading, setLoading] = useState(canViewPrivate);
@@ -307,15 +317,16 @@ export function VirtualDeskModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
           <div className="flex items-center gap-3">
-            <div
-              className="flex h-10 w-10 items-center justify-center rounded-2xl text-sm font-bold text-white"
-              style={{
-                backgroundColor:
-                  targetMember.profiles?.avatar_color || "#6366f1",
-              }}
-            >
-              {targetMember.display_name.slice(0, 1)}
-            </div>
+            <UserAvatar
+              name={targetMember.display_name}
+              avatarUrl={
+                livePresence?.avatarUrl || targetMember.profiles?.avatar_url
+              }
+              avatarColor={targetMember.profiles?.avatar_color}
+              sizeClass="h-10 w-10"
+              textClass="text-sm"
+              statusDotClass={statusIndicator.dotClass}
+            />
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-white">
@@ -328,13 +339,16 @@ export function VirtualDeskModal({
                   {formatRoleLabel(targetMember.role)}
                 </span>
               </div>
-              <p className="mt-0.5 text-xs text-slate-400">
-                目前狀態備註：
-                <span className="text-slate-200">
-                  {targetMember.status_note || "在線工作中"}
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-400">
+                <span
+                  className={`inline-block h-2 w-2 rounded-full ${statusIndicator.dotClass}`}
+                />
+                <span>
+                  目前狀態備註：
+                  <span className="text-slate-200">{effectiveStatusNote}</span>
                 </span>
-                {targetMember.is_dnd && (
-                  <span className="ml-2 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                {effectiveDnd && (
+                  <span className="ml-1 rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold text-red-300">
                     勿擾模式中
                   </span>
                 )}
@@ -808,12 +822,20 @@ export function VirtualDeskModal({
 
             {/* Public Status Summary */}
             <div className="rounded-2xl border border-slate-800 bg-slate-950/75 p-4 text-xs">
-              <div className="font-semibold text-slate-300">目前狀態備註</div>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-300">目前狀態備註</span>
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                  <span
+                    className={`h-2 w-2 rounded-full ${statusIndicator.dotClass}`}
+                  />
+                  {effectiveDnd ? "勿擾中" : statusIndicator.label}
+                </span>
+              </div>
               <div className="mt-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2.5 text-slate-100">
-                {targetMember.status_note || "在線工作中"}
+                {effectiveStatusNote}
               </div>
               <p className="mt-2 text-[11px] text-slate-500">
-                {targetMember.is_dnd
+                {effectiveDnd
                   ? "對方目前開啟勿擾模式，語音請求會被自動攔截，建議改傳文字訊息。"
                   : "點擊上方按鈕可直接發起 1對1 私訊或私密語音通話。"}
               </p>

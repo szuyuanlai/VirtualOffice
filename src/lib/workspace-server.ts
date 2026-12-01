@@ -3,7 +3,7 @@ import type { Profile, Workspace, WorkspaceMember } from "@/types/database";
 
 export interface MembershipResolution {
   configured: boolean;
-  user: { id: string; email?: string } | null;
+  user: { id: string; email?: string; avatarUrl: string | null } | null;
   profile: Profile | null;
   activeMembership: (WorkspaceMember & { workspaces: Workspace }) | null;
   pendingMembership: (WorkspaceMember & { workspaces: Workspace }) | null;
@@ -63,9 +63,15 @@ export async function resolveUserMembership(): Promise<MembershipResolution> {
   const removedMembership =
     rows.find((m) => m.status === "removed" && m.workspaces) ?? null;
 
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const authAvatarUrl =
+    (typeof meta.avatar_url === "string" && meta.avatar_url.trim()) ||
+    (typeof meta.picture === "string" && meta.picture.trim()) ||
+    null;
+
   return {
     configured: true,
-    user: { id: user.id, email: user.email },
+    user: { id: user.id, email: user.email, avatarUrl: authAvatarUrl },
     profile: (profile as Profile | null) ?? null,
     activeMembership,
     pendingMembership,

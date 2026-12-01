@@ -1,7 +1,8 @@
 "use client";
 
-import { formatRoleLabel } from "@/lib/format";
+import { formatRoleLabel, getStatusIndicator } from "@/lib/format";
 import { formatZoneLabel } from "@/lib/office-layout";
+import { UserAvatar } from "@/components/common/UserAvatar";
 import type { PresenceUserState, WorkspaceMember } from "@/types/database";
 import {
   BellOff,
@@ -30,19 +31,20 @@ export function ColleagueActionPopover({
 }: ColleagueActionPopoverProps) {
   const isDnd = presence?.isDnd ?? member.is_dnd;
   const statusNote = presence?.statusNote ?? member.status_note;
+  const indicator = getStatusIndicator(isDnd, statusNote);
 
   return (
     <div className="fixed top-20 left-1/2 z-40 w-80 -translate-x-1/2 rounded-3xl border border-slate-700/90 bg-slate-900/95 p-5 shadow-2xl backdrop-blur-xl">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div
-            className="flex h-11 w-11 items-center justify-center rounded-2xl text-sm font-bold text-white"
-            style={{
-              backgroundColor: member.profiles?.avatar_color || "#6366f1",
-            }}
-          >
-            {member.display_name.slice(0, 1)}
-          </div>
+          <UserAvatar
+            name={member.display_name}
+            avatarUrl={presence?.avatarUrl || member.profiles?.avatar_url}
+            avatarColor={member.profiles?.avatar_color}
+            sizeClass="h-11 w-11"
+            textClass="text-sm"
+            statusDotClass={presence ? indicator.dotClass : "bg-slate-600"}
+          />
           <div>
             <div className="flex items-center gap-1.5 font-bold text-white">
               <span>{member.display_name}</span>
@@ -67,12 +69,17 @@ export function ColleagueActionPopover({
 
       <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-300">
         {isDnd && (
-          <div className="mb-1 flex items-center gap-1.5 font-semibold text-amber-300">
-            <BellOff className="h-3.5 w-3.5" />
+          <div className="mb-1 flex items-center gap-1.5 font-semibold text-red-300">
+            <BellOff className="h-3.5 w-3.5 text-red-400" />
             勿擾模式開啟中（自動攔截語音通話）
           </div>
         )}
-        <div>狀態備註：{statusNote || "在線工作中"}</div>
+        <div className="flex items-center gap-1.5">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${indicator.dotClass}`}
+          />
+          <span>狀態備註：{statusNote || "在線工作中"}</span>
+        </div>
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-2">

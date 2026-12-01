@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { formatDuration } from "@/lib/format";
+import { getStatusIndicator } from "@/lib/format";
 import type { OfficeZone, WorkspaceMember } from "@/types/database";
 import {
   Armchair,
@@ -17,7 +17,6 @@ import {
   Presentation,
   Smartphone,
   Sparkles,
-  Timer,
   X,
 } from "lucide-react";
 
@@ -36,10 +35,7 @@ interface HudToolbarProps {
   onTogglePowerSaver: () => void;
   isDnd: boolean;
   statusNote: string;
-  pomodoroSecLeft: number | null;
   onUpdateStatus: (note: string, dnd: boolean) => Promise<void>;
-  onStartPomodoro: (minutes: number) => void;
-  onStopPomodoro: () => void;
   onTeleport: (target: "seat" | "lounge" | "meeting_room") => void;
   onOpenMyDesk: () => void;
   onClockOut: () => void;
@@ -56,10 +52,7 @@ export function HudToolbar({
   onTogglePowerSaver,
   isDnd,
   statusNote,
-  pomodoroSecLeft,
   onUpdateStatus,
-  onStartPomodoro,
-  onStopPomodoro,
   onTeleport,
   onOpenMyDesk,
   onClockOut,
@@ -71,6 +64,8 @@ export function HudToolbar({
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false);
   const [draftNote, setDraftNote] = useState(statusNote);
 
+  const statusIndicator = getStatusIndicator(isDnd, statusNote);
+
   async function handleSaveNote(e: React.FormEvent) {
     e.preventDefault();
     await onUpdateStatus(draftNote.trim() || "在線工作中", isDnd);
@@ -80,13 +75,18 @@ export function HudToolbar({
   return (
     <div className="pointer-events-none fixed right-0 bottom-4 left-0 z-30 flex justify-center px-3">
       <div className="pointer-events-auto relative flex flex-wrap items-center justify-center gap-1.5 rounded-3xl border border-slate-700/80 bg-slate-900/90 px-3 py-2 shadow-2xl backdrop-blur-2xl">
-        {/* Status & DND / Pomodoro Popover */}
+        {/* Status & DND Popover (Pomodoro timer removed) */}
         {statusPopoverOpen && (
           <div className="absolute bottom-16 left-1/2 w-80 -translate-x-1/2 rounded-3xl border border-slate-700 bg-slate-900/95 p-4 shadow-2xl backdrop-blur-xl">
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-xs font-bold text-white">
-                狀態備註與勿擾專注設定
-              </span>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${statusIndicator.dotClass}`}
+                />
+                <span className="text-xs font-bold text-white">
+                  狀態備註與勿擾設定
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setStatusPopoverOpen(false)}
@@ -101,7 +101,7 @@ export function HudToolbar({
               <div>
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                   {isDnd ? (
-                    <BellOff className="h-3.5 w-3.5 text-amber-400" />
+                    <BellOff className="h-3.5 w-3.5 text-red-400" />
                   ) : (
                     <Bell className="h-3.5 w-3.5 text-emerald-400" />
                   )}
@@ -116,7 +116,7 @@ export function HudToolbar({
                 onClick={() => onUpdateStatus(statusNote, !isDnd)}
                 className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                   isDnd
-                    ? "bg-amber-500 text-slate-950"
+                    ? "bg-red-500 text-white hover:bg-red-400"
                     : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                 }`}
               >
@@ -124,68 +124,29 @@ export function HudToolbar({
               </button>
             </div>
 
-            {/* Pomodoro Focus Timer */}
-            <div className="mb-3 rounded-2xl border border-slate-800 bg-slate-950/75 p-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <Timer className="h-3.5 w-3.5 text-rose-400" />
-                  番茄鐘專注計時
-                </div>
-                {pomodoroSecLeft !== null && (
-                  <span className="font-mono text-xs font-bold text-rose-300">
-                    {formatDuration(pomodoroSecLeft)}
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 flex gap-1.5">
-                {pomodoroSecLeft === null ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => onStartPomodoro(25)}
-                      className="flex-1 rounded-lg bg-rose-600/20 py-1.5 text-[11px] font-semibold text-rose-300 hover:bg-rose-600/35"
-                    >
-                      25 分鐘專注 (自動勿擾)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onStartPomodoro(15)}
-                      className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-700"
-                    >
-                      15 分
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onStopPomodoro}
-                    className="w-full rounded-lg bg-slate-800 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-                  >
-                    結束專注計時並解除勿擾
-                  </button>
-                )}
-              </div>
-            </div>
-
             {/* Quick Status Presets + Custom Note */}
             <div className="mb-2 flex flex-wrap gap-1.5">
-              {STATUS_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => {
-                    setDraftNote(preset);
-                    void onUpdateStatus(preset, isDnd);
-                  }}
-                  className={`rounded-lg px-2 py-1 text-[11px] transition ${
-                    statusNote === preset
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
+              {STATUS_PRESETS.map((preset) => {
+                const presetDot = getStatusIndicator(false, preset).dotClass;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setDraftNote(preset);
+                      void onUpdateStatus(preset, isDnd);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] transition ${
+                      statusNote === preset
+                        ? "bg-indigo-600 text-white"
+                        : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                    }`}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${presetDot}`} />
+                    <span>{preset}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <form onSubmit={handleSaveNote} className="flex gap-1.5">
@@ -194,7 +155,7 @@ export function HudToolbar({
                 maxLength={40}
                 value={draftNote}
                 onChange={(e) => setDraftNote(e.target.value)}
-                placeholder="自訂狀態備註..."
+                placeholder="自訂狀態備註（例如：吃飯中）..."
                 className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
               />
               <button
@@ -279,30 +240,25 @@ export function HudToolbar({
           </button>
         </div>
 
-        {/* Group 3: Status / DND / Pomodoro */}
+        {/* Group 3: Unified Status & DND Button */}
         <button
           type="button"
           onClick={() => {
             setDraftNote(statusNote);
             setStatusPopoverOpen((v) => !v);
           }}
-          className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-semibold transition ${
+          className={`inline-flex items-center gap-2 rounded-2xl px-3 py-2 text-xs font-semibold transition ${
             isDnd
-              ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40"
+              ? "bg-red-500/15 text-red-200 ring-1 ring-red-500/40 hover:bg-red-500/25"
               : "bg-slate-800/90 text-slate-200 hover:bg-slate-700"
           }`}
         >
-          {isDnd ? (
-            <BellOff className="h-4 w-4" />
-          ) : (
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-          )}
+          <span
+            className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusIndicator.dotClass}`}
+          />
+          {isDnd && <BellOff className="h-3.5 w-3.5 shrink-0 text-red-400" />}
           <span className="max-w-[96px] truncate">
-            {pomodoroSecLeft !== null
-              ? `專注 ${formatDuration(pomodoroSecLeft)}`
-              : isDnd
-              ? "勿擾中"
-              : statusNote || "狀態"}
+            {statusIndicator.label}
           </span>
         </button>
 

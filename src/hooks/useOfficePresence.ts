@@ -41,12 +41,12 @@ export function useOfficePresence({
 
   const computeStatus = useCallback((): PresenceStatus => {
     if (isDnd) return "dnd";
-    if (zone === "meeting_room") return "in_meeting";
-    if (statusNote.includes("離席") || statusNote.includes("午休")) {
+    const normalized = (statusNote || "").trim() || "在線工作中";
+    if (normalized !== "在線工作中") {
       return "away";
     }
     return "online";
-  }, [isDnd, zone, statusNote]);
+  }, [isDnd, statusNote]);
 
   const buildPayload = useCallback((): PresenceUserState => {
     return {

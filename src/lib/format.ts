@@ -83,6 +83,51 @@ export function formatDuration(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+export interface StatusIndicator {
+  level: "dnd" | "busy" | "online";
+  dotClass: string;
+  hex: string;
+  label: string;
+}
+
+/**
+ * Unified status indicator color logic across HUD, 3D avatars, colleague lists, and virtual desks:
+ * 1. DND enabled -> Red dot (bg-red-500), regardless of status text
+ * 2. DND off & statusNote !== "在線工作中" -> Amber dot (bg-amber-400)
+ * 3. DND off & statusNote === "在線工作中" (or empty default) -> Green dot (bg-emerald-500)
+ */
+export function getStatusIndicator(
+  isDnd: boolean,
+  statusNote: string | null | undefined
+): StatusIndicator {
+  const normalized = (statusNote ?? "").trim() || "在線工作中";
+
+  if (isDnd) {
+    return {
+      level: "dnd",
+      dotClass: "bg-red-500",
+      hex: "#ef4444",
+      label: "勿擾中",
+    };
+  }
+
+  if (normalized !== "在線工作中") {
+    return {
+      level: "busy",
+      dotClass: "bg-amber-400",
+      hex: "#fbbf24",
+      label: normalized,
+    };
+  }
+
+  return {
+    level: "online",
+    dotClass: "bg-emerald-500",
+    hex: "#10b981",
+    label: "在線工作中",
+  };
+}
+
 interface SupabaseLikeError {
   message?: string;
   code?: string;

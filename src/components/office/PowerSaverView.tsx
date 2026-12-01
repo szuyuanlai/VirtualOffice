@@ -2,7 +2,8 @@
 
 import { useMemo } from "react";
 import { ALL_SEAT_IDS, formatZoneLabel } from "@/lib/office-layout";
-import { formatRoleLabel } from "@/lib/format";
+import { formatRoleLabel, getStatusIndicator } from "@/lib/format";
+import { UserAvatar } from "@/components/common/UserAvatar";
 import type {
   OfficeZone,
   PresenceUserState,
@@ -104,6 +105,9 @@ export function PowerSaverView({
               const occ = occupantBySeat.get(seatId);
               const presence = occ ? peers[occ.id] : undefined;
               const isSelf = occ?.id === currentMember.id;
+              const seatIndicator = presence
+                ? getStatusIndicator(presence.isDnd, presence.statusNote)
+                : null;
 
               return (
                 <div
@@ -124,11 +128,7 @@ export function PowerSaverView({
                     {occ && (
                       <span
                         className={`h-2.5 w-2.5 rounded-full ${
-                          !presence
-                            ? "bg-slate-600"
-                            : presence.isDnd
-                            ? "bg-amber-400"
-                            : "bg-emerald-400"
+                          seatIndicator ? seatIndicator.dotClass : "bg-slate-600"
                         }`}
                       />
                     )}
@@ -190,6 +190,9 @@ export function PowerSaverView({
               <div className="space-y-2">
                 {loungeMembers.map((m) => {
                   const p = peers[m.id];
+                  const loungeIndicator = p
+                    ? getStatusIndicator(p.isDnd, p.statusNote)
+                    : null;
                   return (
                     <div
                       key={m.id}
@@ -201,8 +204,10 @@ export function PowerSaverView({
                         className="flex items-center gap-2 text-left hover:text-indigo-300"
                       >
                         <span
-                          className={`h-2 w-2 rounded-full ${
-                            p ? "bg-emerald-400" : "bg-slate-600"
+                          className={`h-2.5 w-2.5 rounded-full ${
+                            loungeIndicator
+                              ? loungeIndicator.dotClass
+                              : "bg-slate-600"
                           }`}
                         />
                         <span className="font-semibold text-white">
@@ -290,30 +295,37 @@ export function PowerSaverView({
             {onlineList.map((peer) => {
               const member = activeMembers.find((m) => m.id === peer.memberId);
               const isSelf = peer.memberId === currentMember.id;
+              const indicator = getStatusIndicator(peer.isDnd, peer.statusNote);
               return (
                 <div
                   key={peer.memberId}
                   className="flex items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 font-semibold text-white">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: peer.avatarColor }}
-                      />
-                      <span className="truncate">
-                        {peer.displayName}
-                        {isSelf ? " (我)" : ""}
-                      </span>
-                      <span className="text-[10px] text-slate-500">
-                        {formatRoleLabel(peer.role)}
-                      </span>
-                      {peer.isDnd && (
-                        <BellOff className="h-3 w-3 text-amber-400" />
-                      )}
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                      {formatZoneLabel(peer.zone)} · {peer.statusNote}
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <UserAvatar
+                      name={peer.displayName}
+                      avatarUrl={peer.avatarUrl || member?.profiles?.avatar_url}
+                      avatarColor={peer.avatarColor}
+                      sizeClass="h-8 w-8"
+                      textClass="text-[11px]"
+                      statusDotClass={indicator.dotClass}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold text-white">
+                        <span className="truncate">
+                          {peer.displayName}
+                          {isSelf ? " (我)" : ""}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {formatRoleLabel(peer.role)}
+                        </span>
+                        {peer.isDnd && (
+                          <BellOff className="h-3 w-3 text-red-400" />
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                        {formatZoneLabel(peer.zone)} · {peer.statusNote}
+                      </div>
                     </div>
                   </div>
                   {!isSelf && member && (

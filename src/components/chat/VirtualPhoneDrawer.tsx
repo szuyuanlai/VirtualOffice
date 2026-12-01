@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { formatMemberDisplayName, formatSupabaseError } from "@/lib/format";
+import {
+  formatMemberDisplayName,
+  formatSupabaseError,
+  getStatusIndicator,
+} from "@/lib/format";
 import type {
   ChatChannel,
   ChatMessage,
@@ -286,26 +290,26 @@ export function VirtualPhoneDrawer({
               <p className="text-xs text-slate-500">目前沒有其他在職同事</p>
             ) : (
               <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-                {activeColleagues.map((col) => (
-                  <button
-                    key={col.id}
-                    type="button"
-                    onClick={async () => {
-                      await onOpenDM(col.id);
-                      setModalMode("none");
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-indigo-500"
-                  >
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{
-                        backgroundColor:
-                          col.profiles?.avatar_color || "#6366f1",
+                {activeColleagues.map((col) => {
+                  const colDot = getStatusIndicator(
+                    col.is_dnd,
+                    col.status_note
+                  ).dotClass;
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      onClick={async () => {
+                        await onOpenDM(col.id);
+                        setModalMode("none");
                       }}
-                    />
-                    {formatMemberDisplayName(col)}
-                  </button>
-                ))}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 hover:border-indigo-500"
+                    >
+                      <span className={`h-2 w-2 rounded-full ${colDot}`} />
+                      {formatMemberDisplayName(col)}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
