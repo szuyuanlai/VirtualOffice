@@ -1,0 +1,49 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
+import { UserX, Building2, LogOut } from "lucide-react";
+
+export default function RemovedPage() {
+  const router = useRouter();
+
+  async function handleSignOut() {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    router.push("/login");
+    router.refresh();
+  }
+
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-slate-950 p-6">
+      <div className="w-full max-w-md rounded-3xl border border-rose-500/20 bg-slate-900/85 p-8 text-center shadow-2xl">
+        <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-400">
+          <UserX className="h-8 w-8" />
+        </div>
+        <h1 className="text-xl font-bold text-white">您的辦公室連線已中斷</h1>
+        <p className="mt-2 text-sm leading-relaxed text-slate-400">
+          管理者已為您的帳號辦理軟離職（Soft Offboarding），您的專屬座位已釋出並已中斷即時連線。您在原公司留下的歷史訊息紀錄將保留並標示為「（已離職）」。
+        </p>
+
+        <div className="mt-6 flex flex-col gap-3">
+          <Link
+            href="/onboarding"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-indigo-500"
+          >
+            <Building2 className="h-4 w-4" />
+            加入其他公司或建立新辦公室
+          </Link>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 px-4 py-2.5 text-sm text-slate-300 transition hover:bg-slate-800"
+          >
+            <LogOut className="h-4 w-4" />
+            登出帳號
+          </button>
+        </div>
+      </div>
+    </main>
+  );
+}

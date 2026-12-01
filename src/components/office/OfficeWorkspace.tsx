@@ -1,0 +1,618 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
+import {
+  detectZone,
+  formatZoneLabel,
+  getInitialSpawnPosition,
+  getSeatAnchor,
+  LOUNGE_BOUNDS,
+  MEETING_ROOM_BOUNDS,
+} from "@/lib/office-layout";
+import { useOfficePresence } from "@/hooks/useOfficePresence";
+import { useChatSystem } from "@/hooks/useChatSystem";
+import { useWebRTC } from "@/hooks/useWebRTC";
+import { PowerSaverView } from "./PowerSaverView";
+import { HudToolbar } from "./HudToolbar";
+import { VirtualDeskModal } from "./VirtualDeskModal";
+import { ColleagueActionPopover } from "./ColleagueActionPopover";
+import { ClockedOutOverlay } from "./ClockedOutOverlay";
+import { AttendanceHistoryModal } from "./AttendanceHistoryModal";
+import { VirtualPhoneDrawer } from "@/components/chat/VirtualPhoneDrawer";
+import { ChatToastContainer } from "@/components/chat/ChatToastContainer";
+import { CallOverlay } from "@/components/rtc/CallOverlay";
+import { MeetingRoomPanel } from "@/components/rtc/MeetingRoomPanel";
+import type { Workspace, WorkspaceMember } from "@/types/database";
+import {
+  Building2,
+  Loader2,
+  LogOut,
+  Users,
+  VolumeX,
+} from "lucide-react";
+
+const OfficeScene3D = dynamic(
+  () => import("./OfficeScene3D").then((m) => m.OfficeScene3D),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-slate-950 text-slate-400">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
+        <p className="text-xs">正在載入 3D 虛擬辦公室...</p>
+      </div>
+    ),
+  }
+);
+
+interface OfficeWorkspaceProps {
+  workspace: Workspace;
+  initialCurrentMember: WorkspaceMember;
+  initialMembers: WorkspaceMember[];
+}
+
+export function OfficeWorkspace({
+  workspace,
+  initialCurrentMember,
+  initialMembers,
+}: OfficeWorkspaceProps) {
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+
+  const [allMembers, setAllMembers] =
+    useState<WorkspaceMember[]>(initialMembers);
+  const [currentMember, setCurrentMember] =
+    useState<WorkspaceMember>(initialCurrentMember);
+
+  // Spatial position & teleport
+  const [myPosition, setMyPosition] = useState<[number, number]>(() =>
+    getInitialSpawnPosition(
+      initialCurrentMember.seat_id,
+      initialCurrentMember.id
+    )
+  );
+  const [teleportSeq, setTeleportSeq] = useState(0);
+
+  // UI Modes & Status
+  const [powerSaver, setPowerSaver] = useState(false);
+  const [isClockedIn, setIsClockedIn] = useState(
+    initialCurrentMember.is_clocked_in
+  );
+  const [clockBusy, setClockBusy] = useState(false);
+  const [isDnd, setIsDnd] = useState(initialCurrentMember.is_dnd);
+  const [statusNote, setStatusNote] = useState(
+    initialCurrentMember.status_note || "在線工作中"
+  );
+  const [pomodoroSecLeft, setPomodoroSecLeft] = useState<number | null>(null);
+
+  // Modals & Drawers
+  const [deskTargetId, setDeskTargetId] = useState<string | null>(null);
+  const [colleaguePopoverId, setColleaguePopoverId] = useState<string | null>(
+    null
+  );
+  const [chatOpen, setChatOpen] = useState(false);
+  const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
+  const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
+
+  const currentZone = useMemo(
+    () => detectZone(myPosition[0], myPosition[1]),
+    [myPosition]
+  );
+
+  const activeMembers = useMemo(
+    () => allMembers.filter((m) => m.status === "active"),
+    [allMembers]
+  );
+
+  // WebRTC Voice & Meeting Room Projection Engine
+  const webrtc = useWebRTC({
+    workspaceId: workspace.id,
+    currentMember,
+    isClockedIn,
+    isDnd,
+    currentZone,
+  });
+
+  // Realtime Spatial Presence Engine
+  const { peers, onlineList } = useOfficePresence({
+    workspaceId: workspace.id,
+    currentMember,
+    isClockedIn,
+    position: myPosition,
+    zone: currentZone,
+    isDnd,
+    statusNote,
+    inMeetingAudio: webrtc.inMeetingAudio,
+    isSharingScreen: Boolean(webrtc.localScreenStream),
+  });
+
+  // Multimedia Chat & Unread Toast Engine
+  const chat = useChatSystem({
+    workspaceId: workspace.id,
+    currentMember,
+    allMembers,
+    isDrawerOpen: chatOpen,
+    activeChannelId,
+    setActiveChannelId,
+  });
+
+  const meetingRoomPeers = useMemo(
+    () => onlineList.filter((p) => p.zone === "meeting_room"),
+    [onlineList]
+  );
+
+  // Reload members helper
+  const refreshMembers = useCallback(async () => {
+    const { data } = await supabase
+      .from("workspace_members")
+      .select("*, profiles(*)")
+      .eq("workspace_id", workspace.id)
+      .order("joined_at", { ascending: true });
+    if (data) {
+      const list = data as WorkspaceMember[];
+      setAllMembers(list);
+      const mine = list.find((m) => m.id === currentMember.id);
+      if (mine) {
+        if (mine.status === "removed") {
+          webrtc.cleanupAll();
+          setIsClockedIn(false);
+          router.push("/removed");
+          router.refresh();
+          return;
+        }
+        setCurrentMember(mine);
+      }
+    }
+  }, [currentMember.id, router, supabase, webrtc, workspace.id]);
+
+  // Realtime sync of workspace_members + Soft Offboarding Forced Disconnect
+  useEffect(() => {
+    const dbChannel = supabase
+      .channel(`office-members-${workspace.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "workspace_members",
+          filter: `workspace_id=eq.${workspace.id}`,
+        },
+        (payload) => {
+          const updated = payload.new as Partial<WorkspaceMember> | undefined;
+          if (
+            updated &&
+            updated.id === currentMember.id &&
+            updated.status === "removed"
+          ) {
+            webrtc.cleanupAll();
+            setIsClockedIn(false);
+            router.push("/removed");
+            router.refresh();
+            return;
+          }
+          void refreshMembers();
+        }
+      )
+      .subscribe();
+
+    const ctrlChannel = supabase
+      .channel(`workspace:${workspace.id}:control`)
+      .on("broadcast", { event: "force_disconnect" }, ({ payload }) => {
+        if (
+          payload?.memberId === currentMember.id ||
+          payload?.userId === currentMember.user_id
+        ) {
+          webrtc.cleanupAll();
+          setIsClockedIn(false);
+          router.push("/removed");
+          router.refresh();
+        }
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(dbChannel);
+      supabase.removeChannel(ctrlChannel);
+    };
+  }, [
+    currentMember.id,
+    currentMember.user_id,
+    refreshMembers,
+    router,
+    supabase,
+    webrtc,
+    workspace.id,
+  ]);
+
+  // Update status_note & DND mode in DB
+  const handleUpdateStatus = useCallback(
+    async (nextNote: string, nextDnd: boolean) => {
+      setStatusNote(nextNote);
+      setIsDnd(nextDnd);
+      setCurrentMember((prev) => ({
+        ...prev,
+        status_note: nextNote,
+        is_dnd: nextDnd,
+      }));
+      setAllMembers((prev) =>
+        prev.map((m) =>
+          m.id === currentMember.id
+            ? { ...m, status_note: nextNote, is_dnd: nextDnd }
+            : m
+        )
+      );
+      await supabase
+        .from("workspace_members")
+        .update({ status_note: nextNote, is_dnd: nextDnd })
+        .eq("id", currentMember.id);
+    },
+    [currentMember.id, supabase]
+  );
+
+  // Pomodoro Focus Timer countdown
+  useEffect(() => {
+    if (pomodoroSecLeft === null) return;
+    if (pomodoroSecLeft <= 0) {
+      setPomodoroSecLeft(null);
+      void handleUpdateStatus("在線工作中", false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPomodoroSecLeft((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [handleUpdateStatus, pomodoroSecLeft]);
+
+  const handleStartPomodoro = useCallback(
+    (minutes: number) => {
+      setPomodoroSecLeft(minutes * 60);
+      void handleUpdateStatus(`番茄鐘專注中 (${minutes}m)`, true);
+    },
+    [handleUpdateStatus]
+  );
+
+  const handleStopPomodoro = useCallback(() => {
+    setPomodoroSecLeft(null);
+    void handleUpdateStatus("在線工作中", false);
+  }, [handleUpdateStatus]);
+
+  // Quick Teleport
+  const handleTeleport = useCallback(
+    (target: "seat" | "lounge" | "meeting_room") => {
+      let nextPos: [number, number];
+      if (target === "seat") {
+        const anchor = getSeatAnchor(currentMember.seat_id);
+        nextPos = anchor
+          ? anchor.spawnPos
+          : getInitialSpawnPosition(null, currentMember.id);
+      } else if (target === "lounge") {
+        nextPos = LOUNGE_BOUNDS.teleportPos;
+      } else {
+        nextPos = MEETING_ROOM_BOUNDS.teleportPos;
+      }
+      setMyPosition(nextPos);
+      setTeleportSeq((s) => s + 1);
+    },
+    [currentMember.id, currentMember.seat_id]
+  );
+
+  // Attendance Clock-In / Clock-Out
+  const handleClockOut = useCallback(async () => {
+    setClockBusy(true);
+    try {
+      webrtc.cleanupAll();
+      await supabase.from("attendance_logs").insert({
+        workspace_id: workspace.id,
+        member_id: currentMember.id,
+        user_id: currentMember.user_id,
+        action: "clock_out",
+        note: "下班打卡登出空間",
+      });
+      await supabase
+        .from("workspace_members")
+        .update({ is_clocked_in: false })
+        .eq("id", currentMember.id);
+      setIsClockedIn(false);
+    } finally {
+      setClockBusy(false);
+    }
+  }, [
+    currentMember.id,
+    currentMember.user_id,
+    supabase,
+    webrtc,
+    workspace.id,
+  ]);
+
+  const handleClockIn = useCallback(async () => {
+    setClockBusy(true);
+    try {
+      await supabase.from("attendance_logs").insert({
+        workspace_id: workspace.id,
+        member_id: currentMember.id,
+        user_id: currentMember.user_id,
+        action: "clock_in",
+        note: "上班打卡進入空間",
+      });
+      await supabase
+        .from("workspace_members")
+        .update({ is_clocked_in: true })
+        .eq("id", currentMember.id);
+      setMyPosition(
+        getInitialSpawnPosition(currentMember.seat_id, currentMember.id)
+      );
+      setTeleportSeq((s) => s + 1);
+      setIsClockedIn(true);
+    } finally {
+      setClockBusy(false);
+    }
+  }, [
+    currentMember.id,
+    currentMember.seat_id,
+    currentMember.user_id,
+    supabase,
+    workspace.id,
+  ]);
+
+  const handleSignOut = useCallback(async () => {
+    webrtc.cleanupAll();
+    await supabase.auth.signOut();
+    router.push("/login");
+    router.refresh();
+  }, [router, supabase, webrtc]);
+
+  const handleStartDM = useCallback(
+    async (otherMemberId: string) => {
+      setColleaguePopoverId(null);
+      await chat.openOrCreateDM(otherMemberId);
+      setChatOpen(true);
+    },
+    [chat]
+  );
+
+  const handleStartPrivateCall = useCallback(
+    (otherMemberId: string, name: string) => {
+      setColleaguePopoverId(null);
+      void webrtc.startPrivateCall(otherMemberId, name);
+    },
+    [webrtc]
+  );
+
+  const deskTargetMember = useMemo(
+    () => allMembers.find((m) => m.id === deskTargetId) ?? null,
+    [allMembers, deskTargetId]
+  );
+
+  const colleaguePopoverMember = useMemo(
+    () => activeMembers.find((m) => m.id === colleaguePopoverId) ?? null,
+    [activeMembers, colleaguePopoverId]
+  );
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-slate-950 select-none">
+      {/* Top Floating Workspace Header */}
+      <header className="pointer-events-none fixed top-4 right-4 left-4 z-20 flex items-center justify-between gap-3">
+        <div className="pointer-events-auto flex items-center gap-3 rounded-2xl border border-slate-800/90 bg-slate-900/85 px-4 py-2.5 shadow-xl backdrop-blur-xl">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
+            <Building2 className="h-4 w-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-bold text-white">{workspace.name}</h1>
+              <span className="rounded-lg bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300">
+                {formatZoneLabel(currentZone)}
+              </span>
+            </div>
+            <p className="hidden text-[10px] text-slate-400 md:block">
+              {powerSaver
+                ? "省電純介面模式 · 3D 渲染已關閉"
+                : "點擊地板或使用方向鍵 / WASD 移動 · 點擊辦公桌檢視螢幕 · 點擊同事發起通話"}
+            </p>
+          </div>
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-2">
+          <div className="hidden items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-300 backdrop-blur-xl sm:flex">
+            <VolumeX className="h-3.5 w-3.5 text-slate-400" />
+            <span>全場預設靜音</span>
+          </div>
+          <div className="flex items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-200 backdrop-blur-xl">
+            <Users className="h-3.5 w-3.5 text-emerald-400" />
+            <span>{onlineList.length} 人在線</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            title="登出帳號"
+            className="rounded-2xl border border-slate-800 bg-slate-900/85 p-2 text-slate-400 backdrop-blur-xl transition hover:bg-slate-800 hover:text-white"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Viewport: 3D Virtual Office OR Zero-WebGL Power Saver UI */}
+      <main className="h-full w-full">
+        {powerSaver ? (
+          <PowerSaverView
+            currentMember={currentMember}
+            activeMembers={activeMembers}
+            peers={peers}
+            currentZone={currentZone}
+            activeProjectionPresenter={webrtc.activeProjectionPresenter}
+            onClickDesk={(m) => setDeskTargetId(m.id)}
+            onStartDM={(id) => void handleStartDM(id)}
+            onStartCall={handleStartPrivateCall}
+            onTeleport={handleTeleport}
+          />
+        ) : (
+          <OfficeScene3D
+            currentMember={currentMember}
+            activeMembers={activeMembers}
+            myPosition={myPosition}
+            teleportSeq={teleportSeq}
+            peers={peers}
+            activeProjectionStream={webrtc.activeProjectionStream}
+            activeProjectionPresenter={webrtc.activeProjectionPresenter}
+            onMovePosition={setMyPosition}
+            onClickDesk={(m) => setDeskTargetId(m.id)}
+            onClickColleague={(m) => setColleaguePopoverId(m.id)}
+          />
+        )}
+      </main>
+
+      {/* Meeting Room Panel (Unlocked when entering Meeting Room zone) */}
+      <MeetingRoomPanel
+        inMeetingRoom={isClockedIn && currentZone === "meeting_room"}
+        meetingRoomPeers={meetingRoomPeers}
+        inMeetingAudio={webrtc.inMeetingAudio}
+        meetingMuted={webrtc.meetingMuted}
+        isSharingScreen={Boolean(webrtc.localScreenStream)}
+        activeProjectionStream={webrtc.activeProjectionStream}
+        activeProjectionPresenter={webrtc.activeProjectionPresenter}
+        onJoinAudio={() => void webrtc.joinMeetingAudio()}
+        onLeaveAudio={webrtc.leaveMeetingAudio}
+        onToggleMute={webrtc.toggleMeetingMute}
+        onStartScreenShare={() =>
+          void webrtc.startScreenShare(
+            meetingRoomPeers.map((p) => p.memberId)
+          )
+        }
+        onStopScreenShare={() => void webrtc.stopScreenShare()}
+      />
+
+      {/* WebRTC 1-on-1 Private Voice Call Overlays & Hidden Audio Elements */}
+      <CallOverlay
+        incomingCall={webrtc.incomingCall}
+        activePrivateCall={webrtc.activePrivateCall}
+        privateMuted={webrtc.privateMuted}
+        privateRemoteStream={webrtc.privateRemoteStream}
+        meetingRemoteAudioStreams={webrtc.meetingRemoteAudioStreams}
+        callNotice={webrtc.callNotice}
+        onAcceptCall={() => void webrtc.acceptIncomingCall()}
+        onRejectCall={() => void webrtc.rejectIncomingCall()}
+        onEndCall={() => void webrtc.endPrivateCall()}
+        onToggleMute={webrtc.togglePrivateMute}
+      />
+
+      {/* Colleague Quick Interaction Popover */}
+      {colleaguePopoverMember && (
+        <ColleagueActionPopover
+          member={colleaguePopoverMember}
+          presence={peers[colleaguePopoverMember.id]}
+          onClose={() => setColleaguePopoverId(null)}
+          onInspectDesk={() => {
+            setColleaguePopoverId(null);
+            setDeskTargetId(colleaguePopoverMember.id);
+          }}
+          onStartDM={() => void handleStartDM(colleaguePopoverMember.id)}
+          onStartPrivateCall={() =>
+            handleStartPrivateCall(
+              colleaguePopoverMember.id,
+              colleaguePopoverMember.display_name
+            )
+          }
+        />
+      )}
+
+      {/* Virtual Desk Modal (Self/Manager/Owner Private View vs Colleague Blurred Privacy View) */}
+      {deskTargetMember && (
+        <VirtualDeskModal
+          workspaceId={workspace.id}
+          currentMember={currentMember}
+          targetMember={deskTargetMember}
+          onClose={() => setDeskTargetId(null)}
+          onStartDM={(id) => void handleStartDM(id)}
+          onStartCall={handleStartPrivateCall}
+          onMemberUpdated={(partial) => {
+            setAllMembers((prev) =>
+              prev.map((m) =>
+                m.id === partial.id ? { ...m, ...partial } : m
+              )
+            );
+            if (partial.id === currentMember.id) {
+              setCurrentMember((prev) => ({ ...prev, ...partial }));
+            }
+          }}
+        />
+      )}
+
+      {/* Virtual Smartphone Multimedia Chat Drawer */}
+      <VirtualPhoneDrawer
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        currentMember={currentMember}
+        allMembers={allMembers}
+        channels={chat.channels}
+        activeChannelId={activeChannelId}
+        onSelectChannel={(id) => setActiveChannelId(id)}
+        getChannelTitle={chat.getChannelTitle}
+        messages={chat.activeMessages}
+        unreadCounts={chat.unreadCounts}
+        loadingChannels={chat.loadingChannels}
+        loadingMessages={chat.loadingMessages}
+        onSendText={chat.sendTextMessage}
+        onSendMedia={chat.sendMediaFile}
+        onSendVoice={chat.sendVoiceMessage}
+        onOpenDM={chat.openOrCreateDM}
+        onCreateGroup={chat.createGroupChannel}
+      />
+
+      {/* Bottom-Right Translucent 4s New Message Toasts (Active Even in DND!) */}
+      <ChatToastContainer
+        toasts={chat.toasts}
+        onClickToast={(channelId, toastId) => {
+          chat.dismissToast(toastId);
+          setActiveChannelId(channelId);
+          setChatOpen(true);
+        }}
+        onDismiss={chat.dismissToast}
+      />
+
+      {/* Persistent Bottom HUD Toolbar */}
+      {isClockedIn && (
+        <HudToolbar
+          currentMember={currentMember}
+          currentZone={currentZone}
+          powerSaver={powerSaver}
+          onTogglePowerSaver={() => setPowerSaver((v) => !v)}
+          isDnd={isDnd}
+          statusNote={statusNote}
+          pomodoroSecLeft={pomodoroSecLeft}
+          onUpdateStatus={handleUpdateStatus}
+          onStartPomodoro={handleStartPomodoro}
+          onStopPomodoro={handleStopPomodoro}
+          onTeleport={handleTeleport}
+          onOpenMyDesk={() => setDeskTargetId(currentMember.id)}
+          onClockOut={() => void handleClockOut()}
+          onOpenAttendanceHistory={() => setAttendanceModalOpen(true)}
+          chatOpen={chatOpen}
+          totalUnread={chat.totalUnread}
+          onToggleChat={() => setChatOpen((v) => !v)}
+        />
+      )}
+
+      {/* Clocked Out Rest Overlay (Removes Avatar from 3D Space) */}
+      {!isClockedIn && (
+        <ClockedOutOverlay
+          workspaceName={workspace.name}
+          memberName={currentMember.display_name}
+          loading={clockBusy}
+          onClockIn={() => void handleClockIn()}
+          onOpenHistory={() => setAttendanceModalOpen(true)}
+          onSignOut={() => void handleSignOut()}
+        />
+      )}
+
+      {/* Attendance History Modal */}
+      {attendanceModalOpen && (
+        <AttendanceHistoryModal
+          memberId={currentMember.id}
+          onClose={() => setAttendanceModalOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
