@@ -120,13 +120,17 @@ export default function OnboardingPage() {
         throw new Error("登入狀態已失效，請重新登入後再試");
       }
 
-      // 2. Auto-upsert public.profiles to prevent FK errors
+      // 2. Best-effort client profile upsert; SECURITY DEFINER RPC also atomically upserts public.profiles
       const { error: profileErr } = await ensureUserProfile(supabase, user);
       if (profileErr) {
-        throw profileErr;
+        console.warn(
+          "[VirtualOffice] client profiles upsert skipped, delegating to SECURITY DEFINER RPC:",
+          profileErr
+        );
       }
 
-      // 3. Call atomic SECURITY DEFINER RPC
+      // 3. Call atomic SECURITY DEFINER RPC (validates code+password bypassing non-member RLS,
+      //    upserts profiles, and inserts workspace_members with status = 'pending')
       const { data, error: rpcErr } = await supabase.rpc(
         "join_workspace_with_code",
         {
@@ -136,9 +140,19 @@ export default function OnboardingPage() {
       );
       if (rpcErr) throw rpcErr;
 
-      const result = data as { status?: string } | null;
-      if (!result) {
-        throw new Error("伺服器未回傳加入結果，請重試");
+      const result = data as { status?: string; member_id?: string } | null;
+      if (!result || !result.member_id) {
+        throw new Error("伺服器未回傳加入結果，請確認已執行 supabase/fix_create_workspace.sql 後重試");
+      }
+
+      // 4. Verify current session can read back the created membership row before navigating
+      const { error: verifyErr } = await supabase
+        .from("workspace_members")
+        .select("id, status")
+        .eq("id", result.member_id)
+        .maybeSingle();
+      if (verifyErr) {
+        throw verifyErr;
       }
 
       router.refresh();
@@ -191,10 +205,13 @@ export default function OnboardingPage() {
         throw new Error("登入狀態已失效，請重新登入後再建立公司");
       }
 
-      // 2. Auto-upsert public.profiles before writing workspaces / workspace_members
+      // 2. Best-effort client profile upsert; SECURITY DEFINER RPC also atomically upserts public.profiles
       const { error: profileErr } = await ensureUserProfile(supabase, user);
       if (profileErr) {
-        throw profileErr;
+        console.warn(
+          "[VirtualOffice] client profiles upsert skipped, delegating to SECURITY DEFINER RPC:",
+          profileErr
+        );
       }
 
       // 3. Atomically create workspace + owner member + #公司大廳 via SECURITY DEFINER RPC

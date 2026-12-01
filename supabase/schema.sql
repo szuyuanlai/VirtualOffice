@@ -1451,22 +1451,23 @@ SELECT
 FROM auth.users u
 ON CONFLICT (id) DO NOTHING;
 
-GRANT USAGE ON SCHEMA public TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.is_active_member(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.is_workspace_owner(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.is_workspace_member_any_status(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.get_my_member_id(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.can_view_private_desk(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.is_channel_member(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.create_workspace(TEXT, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.join_workspace_with_code(TEXT, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.approve_member(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.reject_pending_member(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.soft_offboard_member(UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.assign_or_swap_seat(UUID, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.update_member_role_and_manager(UUID, public.member_role, UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.reset_workspace_join_password(UUID, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.get_or_create_direct_channel(UUID, UUID) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.create_group_channel(UUID, TEXT, UUID[]) TO authenticated;
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+
+GRANT SELECT, INSERT, UPDATE ON public.profiles TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.workspaces TO authenticated;
+GRANT SELECT ON public.workspace_secrets TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.workspace_members TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.desk_todos TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.desk_events TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.desk_submissions TO authenticated;
+GRANT SELECT, INSERT ON public.attendance_logs TO authenticated;
+GRANT SELECT, INSERT ON public.channels TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.channel_members TO authenticated;
+GRANT SELECT, INSERT ON public.messages TO authenticated;
+
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';
