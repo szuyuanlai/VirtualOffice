@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { performSafeLogout } from "@/lib/auth-client";
 import {
   detectZone,
   formatZoneLabel,
@@ -69,10 +70,19 @@ export function OfficeWorkspace({
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
 
+  const [workspaceState, setWorkspaceState] = useState<Workspace | null>(
+    workspace
+  );
   const [allMembers, setAllMembers] =
     useState<WorkspaceMember[]>(initialMembers);
-  const [currentMember, setCurrentMember] =
-    useState<WorkspaceMember>(initialCurrentMember);
+  const [currentMemberState, setCurrentMemberState] =
+    useState<WorkspaceMember | null>(initialCurrentMember);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const logoutLockRef = useRef(false);
+
+  // Non-null fallbacks solely for unconditional hook calls while tearing down on logout
+  const activeWorkspace = workspaceState ?? workspace;
+  const currentMember = currentMemberState ?? initialCurrentMember;
 
   // Spatial position & teleport
   const [myPosition, setMyPosition] = useState<[number, number]>(() =>
@@ -150,18 +160,18 @@ export function OfficeWorkspace({
 
   // WebRTC Voice & Meeting Room Projection Engine
   const webrtc = useWebRTC({
-    workspaceId: workspace.id,
+    workspaceId: activeWorkspace.id,
     currentMember,
-    isClockedIn,
+    isClockedIn: isClockedIn && !isLoggingOut,
     isDnd,
     currentZone,
   });
 
   // Realtime Spatial Presence Engine
   const { peers, onlineList } = useOfficePresence({
-    workspaceId: workspace.id,
+    workspaceId: activeWorkspace.id,
     currentMember,
-    isClockedIn,
+    isClockedIn: isClockedIn && !isLoggingOut,
     position: myPosition,
     zone: currentZone,
     isDnd,
@@ -172,7 +182,7 @@ export function OfficeWorkspace({
 
   // Multimedia Chat & Unread Toast Engine
   const chat = useChatSystem({
-    workspaceId: workspace.id,
+    workspaceId: activeWorkspace.id,
     currentMember,
     allMembers,
     isDrawerOpen: chatOpen,
@@ -204,7 +214,7 @@ export function OfficeWorkspace({
           router.refresh();
           return;
         }
-        setCurrentMember(mine);
+        setCurrentMemberState(mine);
       }
     }
   }, [currentMember.id, router, supabase, webrtc, workspace.id]);
@@ -273,11 +283,9 @@ export function OfficeWorkspace({
     async (nextNote: string, nextDnd: boolean) => {
       setStatusNote(nextNote);
       setIsDnd(nextDnd);
-      setCurrentMember((prev) => ({
-        ...prev,
-        status_note: nextNote,
-        is_dnd: nextDnd,
-      }));
+      setCurrentMemberState((prev) =>
+        prev ? { ...prev, status_note: nextNote, is_dnd: nextDnd } : prev
+      );
       setAllMembers((prev) =>
         prev.map((m) =>
           m.id === currentMember.id
@@ -372,11 +380,27 @@ export function OfficeWorkspace({
   ]);
 
   const handleSignOut = useCallback(async () => {
-    webrtc.cleanupAll();
-    await supabase.auth.signOut();
-    router.push("/login");
-    router.refresh();
-  }, [router, supabase, webrtc]);
+    if (logoutLockRef.current || isLoggingOut) return;
+    logoutLockRef.current = true;
+    setIsLoggingOut(true);
+
+    await performSafeLogout({
+      supabase,
+      onBeforeSignOut: () => {
+        webrtc.cleanupAll();
+        setIsClockedIn(false);
+      },
+      onResetState: () => {
+        setWorkspaceState(null);
+        setCurrentMemberState(null);
+        setAllMembers([]);
+        setWelcomeCreds(null);
+        setDeskTargetId(null);
+        setColleaguePopoverId(null);
+        setChatOpen(false);
+      },
+    });
+  }, [isLoggingOut, supabase, webrtc]);
 
   const handleStartDM = useCallback(
     async (otherMemberId: string) => {
@@ -419,6 +443,16 @@ export function OfficeWorkspace({
       !isClockedIn ||
       webrtc.incomingCall
   );
+
+  // Immediately show clean logout screen once local states are reset to null
+  if (isLoggingOut || !workspaceState || !currentMemberState) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-slate-950 text-slate-300">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
+        <p className="text-sm font-medium">正在清除連線並安全登出...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-slate-950 select-none">
@@ -481,11 +515,16 @@ export function OfficeWorkspace({
 
           <button
             type="button"
-            onClick={handleSignOut}
+            disabled={isLoggingOut}
+            onClick={() => void handleSignOut()}
             title="登出帳號"
-            className="rounded-2xl border border-slate-800 bg-slate-900/85 p-2.5 text-slate-400 backdrop-blur-xl transition hover:bg-slate-800 hover:text-white"
+            className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 p-2.5 text-slate-400 backdrop-blur-xl transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <LogOut className="h-4 w-4" />
+            {isLoggingOut ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <LogOut className="h-4 w-4" />
+            )}
           </button>
         </div>
       </header>
@@ -654,7 +693,9 @@ export function OfficeWorkspace({
               )
             );
             if (partial.id === currentMember.id) {
-              setCurrentMember((prev) => ({ ...prev, ...partial }));
+              setCurrentMemberState((prev) =>
+                prev ? { ...prev, ...partial } : prev
+              );
             }
           }}
         />
@@ -715,9 +756,10 @@ export function OfficeWorkspace({
       {/* Clocked Out Rest Overlay (Removes Avatar from 3D Space) */}
       {!isClockedIn && (
         <ClockedOutOverlay
-          workspaceName={workspace.name}
-          memberName={currentMember.display_name}
+          workspaceName={workspaceState.name}
+          memberName={currentMemberState.display_name}
           loading={clockBusy}
+          loggingOut={isLoggingOut}
           onClockIn={() => void handleClockIn()}
           onOpenHistory={() => setAttendanceModalOpen(true)}
           onSignOut={() => void handleSignOut()}

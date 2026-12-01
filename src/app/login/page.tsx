@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { formatSupabaseError } from "@/lib/format";
-import { ensureUserProfile } from "@/lib/profile-sync";
+import { resolveAuthenticatedDestination } from "@/lib/auth-client";
 import {
   Building2,
   ShieldCheck,
@@ -19,6 +19,7 @@ import {
 export default function LoginPage() {
   const router = useRouter();
   const [loadingGoogle, setLoadingGoogle] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(false);
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [emailMode, setEmailMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
@@ -28,14 +29,80 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const oauthInFlightRef = useRef(false);
+  const redirectingRef = useRef(false);
   const configured = isSupabaseConfigured();
 
+  const navigateAfterAuthReady = useCallback(async () => {
+    if (redirectingRef.current || !configured) return;
+    redirectingRef.current = true;
+    setCheckingSession(true);
+    try {
+      const supabase = createClient();
+      const destination = await resolveAuthenticatedDestination(supabase);
+      if (destination) {
+        // Flush Next.js App Router client cache before transitioning
+        router.refresh();
+        router.replace(destination);
+      } else {
+        redirectingRef.current = false;
+      }
+    } catch {
+      redirectingRef.current = false;
+    } finally {
+      setCheckingSession(false);
+    }
+  }, [configured, router]);
+
+  // 1. Read OAuth callback error params & listen for SIGNED_IN / active session
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const errCode = params.get("error");
+      const errDesc = params.get("error_description");
+      if (errCode || errDesc) {
+        setError(
+          errDesc
+            ? `${errDesc}${errCode ? `（錯誤代碼：${errCode}）` : ""}`
+            : `登入失敗（錯誤代碼：${errCode}），請重新嘗試`
+        );
+      }
+    }
+
+    if (!configured) return;
+
+    const supabase = createClient();
+
+    // Check if an authenticated session is already active (awaits getUser before DB queries)
+    void navigateAfterAuthReady();
+
+    // Listen for SIGNED_IN event to eliminate token hydration race conditions
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" && session?.user) {
+        void navigateAfterAuthReady();
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [configured, navigateAfterAuthReady]);
+
   async function handleGoogleLogin() {
+    // Strict synchronous double-click guard during 1~2s OAuth redirect window
+    if (oauthInFlightRef.current || loadingGoogle) return;
+
     setError(null);
     if (!configured) {
-      setError("尚未設定 NEXT_PUBLIC_SUPABASE_URL 與 NEXT_PUBLIC_SUPABASE_ANON_KEY");
+      setError(
+        "尚未設定 NEXT_PUBLIC_SUPABASE_URL 與 NEXT_PUBLIC_SUPABASE_ANON_KEY"
+      );
       return;
     }
+
+    oauthInFlightRef.current = true;
     setLoadingGoogle(true);
     try {
       const supabase = createClient();
@@ -51,17 +118,21 @@ export default function LoginPage() {
         },
       });
       if (oauthErr) {
-        setError(oauthErr.message);
+        setError(formatSupabaseError(oauthErr, "Google 登入初始化失敗"));
+        oauthInFlightRef.current = false;
         setLoadingGoogle(false);
       }
+      // On success, keep button locked as "跳轉中..." until browser navigates to Google
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Google 登入失敗");
+      setError(formatSupabaseError(e, "Google 登入失敗，請稍後再試"));
+      oauthInFlightRef.current = false;
       setLoadingGoogle(false);
     }
   }
 
   async function handleEmailSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loadingEmail || loadingGoogle) return;
     setError(null);
     setNotice(null);
     if (!configured) {
@@ -83,24 +154,19 @@ export default function LoginPage() {
         });
         if (signUpErr) throw signUpErr;
         if (data.session && data.user) {
-          await ensureUserProfile(supabase, data.user);
-          router.push("/");
-          router.refresh();
+          await navigateAfterAuthReady();
         } else {
-          setNotice("註冊成功！請檢查信箱驗證信，或直接在 Supabase 關閉 Email Confirmation 後登入。");
+          setNotice(
+            "註冊成功！請檢查信箱驗證信，或直接在 Supabase 關閉 Email Confirmation 後登入。"
+          );
         }
       } else {
-        const { data: signInData, error: signInErr } =
-          await supabase.auth.signInWithPassword({
-            email,
-            password,
-          });
+        const { error: signInErr } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
         if (signInErr) throw signInErr;
-        if (signInData.user) {
-          await ensureUserProfile(supabase, signInData.user);
-        }
-        router.push("/");
-        router.refresh();
+        await navigateAfterAuthReady();
       }
     } catch (err) {
       setError(formatSupabaseError(err, "驗證失敗，請重試"));
@@ -158,9 +224,12 @@ export default function LoginPage() {
           </p>
 
           {error && (
-            <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-3 text-xs text-rose-200">
+            <div
+              role="alert"
+              className="mt-4 flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3.5 py-3 text-xs leading-relaxed text-rose-100"
+            >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <span>{error}</span>
+              <span className="break-words">{error}</span>
             </div>
           )}
 
@@ -173,10 +242,10 @@ export default function LoginPage() {
           <button
             type="button"
             onClick={handleGoogleLogin}
-            disabled={loadingGoogle}
-            className="mt-6 flex w-full items-center justify-center gap-3 rounded-2xl bg-white px-5 py-3.5 text-sm font-semibold text-slate-900 shadow-lg transition hover:bg-slate-100 active:scale-[0.99] disabled:opacity-60"
+            disabled={loadingGoogle || checkingSession}
+            className="mt-6 flex w-full items-center justify-center gap-3 rounded-2xl bg-white px-5 py-3.5 text-sm font-semibold text-slate-900 shadow-lg transition hover:bg-slate-100 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-65"
           >
-            {loadingGoogle ? (
+            {loadingGoogle || checkingSession ? (
               <Loader2 className="h-5 w-5 animate-spin text-slate-700" />
             ) : (
               <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
@@ -198,15 +267,22 @@ export default function LoginPage() {
                 />
               </svg>
             )}
-            <span>使用 Google 帳號登入</span>
+            <span>
+              {loadingGoogle
+                ? "跳轉中..."
+                : checkingSession
+                ? "驗證登入狀態中..."
+                : "使用 Google 帳號登入"}
+            </span>
           </button>
 
           <div className="my-6 flex items-center gap-3">
             <div className="h-px flex-1 bg-slate-800" />
             <button
               type="button"
+              disabled={loadingGoogle}
               onClick={() => setShowEmailForm((v) => !v)}
-              className="text-xs text-slate-400 transition hover:text-indigo-300"
+              className="text-xs text-slate-400 transition hover:text-indigo-300 disabled:opacity-50"
             >
               {showEmailForm ? "隱藏信箱測試登入" : "或使用信箱密碼登入（開發測試）"}
             </button>
@@ -246,10 +322,11 @@ export default function LoginPage() {
                   <input
                     type="text"
                     required
+                    disabled={loadingEmail}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="顯示姓名（例如：王小明）"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950/70 py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/70 py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                   />
                 </div>
               )}
@@ -259,10 +336,11 @@ export default function LoginPage() {
                 <input
                   type="email"
                   required
+                  disabled={loadingEmail}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@company.com"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950/70 py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950/70 py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                 />
               </div>
 
@@ -272,20 +350,27 @@ export default function LoginPage() {
                   type="password"
                   required
                   minLength={6}
+                  disabled={loadingEmail}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="密碼（至少 6 碼）"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950/70 py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950/70 py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none disabled:opacity-60"
                 />
               </div>
 
               <button
                 type="submit"
-                disabled={loadingEmail}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
+                disabled={loadingEmail || loadingGoogle}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {loadingEmail && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{emailMode === "signup" ? "註冊並登入" : "登入"}</span>
+                <span>
+                  {loadingEmail
+                    ? "登入中..."
+                    : emailMode === "signup"
+                    ? "註冊並登入"
+                    : "登入"}
+                </span>
               </button>
             </form>
           )}

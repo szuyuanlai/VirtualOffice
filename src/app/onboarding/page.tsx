@@ -6,6 +6,10 @@ import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { formatSupabaseError } from "@/lib/format";
 import { ensureUserProfile } from "@/lib/profile-sync";
 import {
+  performSafeLogout,
+  resolveAuthenticatedDestination,
+} from "@/lib/auth-client";
+import {
   Building2,
   KeyRound,
   PlusCircle,
@@ -54,8 +58,41 @@ export default function OnboardingPage() {
   const [redirectPaused, setRedirectPaused] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const logoutLockRef = useRef(false);
+
+  // Guard against race conditions on first load after OAuth: wait for auth token before checking membership
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    let cancelled = false;
+    const supabase = createClient();
+
+    const checkExistingMembership = async () => {
+      const dest = await resolveAuthenticatedDestination(supabase);
+      if (cancelled) return;
+      if (dest === "/office" || dest === "/pending") {
+        router.refresh();
+        router.replace(dest);
+      }
+    };
+
+    void checkExistingMembership();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" && session?.user) {
+        void checkExistingMembership();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
+  }, [router]);
 
   const enterOfficeNow = useCallback(() => {
     if (redirectTimerRef.current) {
@@ -278,10 +315,21 @@ export default function OnboardingPage() {
   }
 
   async function handleSignOut() {
+    if (logoutLockRef.current || isLoggingOut) return;
+    logoutLockRef.current = true;
+    setIsLoggingOut(true);
+
     const supabase = createClient();
-    await supabase.auth.signOut();
-    router.replace("/login");
-    router.refresh();
+    await performSafeLogout({
+      supabase,
+      onResetState: () => {
+        setCreatedInfo(null);
+        setCompanyName("");
+        setCustomJoinPassword("");
+        setInviteCode("");
+        setJoinPassword("");
+      },
+    });
   }
 
   return (
@@ -304,11 +352,16 @@ export default function OnboardingPage() {
 
           <button
             type="button"
-            onClick={handleSignOut}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 px-3 py-1.5 text-xs text-slate-400 transition hover:bg-slate-800 hover:text-white"
+            disabled={isLoggingOut}
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 px-3 py-1.5 text-xs text-slate-400 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <LogOut className="h-3.5 w-3.5" />
-            登出
+            {isLoggingOut ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <LogOut className="h-3.5 w-3.5" />
+            )}
+            {isLoggingOut ? "登出中..." : "登出"}
           </button>
         </div>
 

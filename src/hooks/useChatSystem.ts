@@ -81,6 +81,12 @@ export function useChatSystem({
   const loadChannelsAndUnread = useCallback(async () => {
     setLoadingChannels(true);
     try {
+      // Ensure Auth token is hydrated before querying RLS-protected chat tables
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+
       const [{ data: chData }, { data: cmData }] = await Promise.all([
         supabase
           .from("channels")
@@ -130,7 +136,19 @@ export function useChatSystem({
 
   useEffect(() => {
     void loadChannelsAndUnread();
-  }, [loadChannelsAndUnread]);
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_IN") {
+        void loadChannelsAndUnread();
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [loadChannelsAndUnread, supabase]);
 
   const markChannelRead = useCallback(
     async (channelId: string) => {

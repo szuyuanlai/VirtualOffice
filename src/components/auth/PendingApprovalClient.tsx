@@ -1,9 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { Clock, CheckCircle2, LogOut, RefreshCw, Building2 } from "lucide-react";
+import { performSafeLogout } from "@/lib/auth-client";
+import {
+  Building2,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  LogOut,
+  RefreshCw,
+} from "lucide-react";
 
 interface PendingApprovalClientProps {
   memberId: string;
@@ -21,6 +29,8 @@ export function PendingApprovalClient({
   const router = useRouter();
   const [approved, setApproved] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const logoutLockRef = useRef(false);
 
   useEffect(() => {
     const supabase = createClient();
@@ -40,12 +50,12 @@ export function PendingApprovalClient({
           if (nextStatus === "active") {
             setApproved(true);
             setTimeout(() => {
-              router.push("/office");
               router.refresh();
+              router.replace("/office");
             }, 900);
           } else if (nextStatus === "removed") {
-            router.push("/removed");
             router.refresh();
+            router.replace("/removed");
           }
         }
       )
@@ -58,8 +68,8 @@ export function PendingApprovalClient({
           filter: `id=eq.${memberId}`,
         },
         () => {
-          router.push("/onboarding");
           router.refresh();
+          router.replace("/onboarding");
         }
       )
       .subscribe();
@@ -73,31 +83,46 @@ export function PendingApprovalClient({
     setChecking(true);
     try {
       const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        window.location.replace("/");
+        return;
+      }
+
       const { data } = await supabase
         .from("workspace_members")
         .select("status")
         .eq("id", memberId)
         .maybeSingle();
 
+      router.refresh();
       if (!data) {
-        router.push("/onboarding");
+        router.replace("/onboarding");
       } else if (data.status === "active") {
         setApproved(true);
-        router.push("/office");
+        router.replace("/office");
       } else if (data.status === "removed") {
-        router.push("/removed");
+        router.replace("/removed");
       }
-      router.refresh();
     } finally {
       setChecking(false);
     }
   }
 
   async function handleSignOut() {
+    if (logoutLockRef.current || isLoggingOut) return;
+    logoutLockRef.current = true;
+    setIsLoggingOut(true);
+
     const supabase = createClient();
-    await supabase.auth.signOut();
-    router.push("/login");
-    router.refresh();
+    await performSafeLogout({
+      supabase,
+      onResetState: () => {
+        setApproved(false);
+      },
+    });
   }
 
   return (
@@ -151,7 +176,7 @@ export function PendingApprovalClient({
           <button
             type="button"
             onClick={handleManualRefresh}
-            disabled={checking}
+            disabled={checking || isLoggingOut}
             className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
           >
             <RefreshCw className={`h-4 w-4 ${checking ? "animate-spin" : ""}`} />
@@ -159,11 +184,16 @@ export function PendingApprovalClient({
           </button>
           <button
             type="button"
-            onClick={handleSignOut}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-800"
+            disabled={isLoggingOut}
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 px-4 py-2.5 text-sm text-slate-300 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <LogOut className="h-4 w-4" />
-            登出
+            {isLoggingOut ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <LogOut className="h-4 w-4" />
+            )}
+            {isLoggingOut ? "登出中..." : "登出"}
           </button>
         </div>
       </div>

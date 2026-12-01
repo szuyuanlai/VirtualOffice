@@ -1,18 +1,22 @@
 "use client";
 
+import { useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { UserX, Building2, LogOut } from "lucide-react";
+import { performSafeLogout } from "@/lib/auth-client";
+import { Building2, Loader2, LogOut, UserX } from "lucide-react";
 
 export default function RemovedPage() {
-  const router = useRouter();
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const logoutLockRef = useRef(false);
 
   async function handleSignOut() {
+    if (logoutLockRef.current || isLoggingOut) return;
+    logoutLockRef.current = true;
+    setIsLoggingOut(true);
+
     const supabase = createClient();
-    await supabase.auth.signOut();
-    router.push("/login");
-    router.refresh();
+    await performSafeLogout({ supabase });
   }
 
   return (
@@ -36,11 +40,16 @@ export default function RemovedPage() {
           </Link>
           <button
             type="button"
-            onClick={handleSignOut}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 px-4 py-2.5 text-sm text-slate-300 transition hover:bg-slate-800"
+            disabled={isLoggingOut}
+            onClick={() => void handleSignOut()}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 px-4 py-2.5 text-sm text-slate-300 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <LogOut className="h-4 w-4" />
-            登出帳號
+            {isLoggingOut ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <LogOut className="h-4 w-4" />
+            )}
+            {isLoggingOut ? "登出中..." : "登出帳號"}
           </button>
         </div>
       </div>

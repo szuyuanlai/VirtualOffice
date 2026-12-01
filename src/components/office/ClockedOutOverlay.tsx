@@ -6,6 +6,7 @@ interface ClockedOutOverlayProps {
   workspaceName: string;
   memberName: string;
   loading: boolean;
+  loggingOut?: boolean;
   onClockIn: () => void;
   onOpenHistory: () => void;
   onSignOut: () => void;
@@ -15,6 +16,7 @@ export function ClockedOutOverlay({
   workspaceName,
   memberName,
   loading,
+  loggingOut = false,
   onClockIn,
   onOpenHistory,
   onSignOut,
@@ -56,11 +58,16 @@ export function ClockedOutOverlay({
             </button>
             <button
               type="button"
+              disabled={loggingOut}
               onClick={onSignOut}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 px-4 py-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 px-4 py-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <LogOut className="h-4 w-4" />
-              登出帳號
+              {loggingOut ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <LogOut className="h-4 w-4" />
+              )}
+              {loggingOut ? "登出中..." : "登出帳號"}
             </button>
           </div>
         </div>

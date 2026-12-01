@@ -4,7 +4,12 @@ import { Building2, Database, KeyRound } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage() {
+interface HomePageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function HomePage({ searchParams }: HomePageProps) {
+  const params = await searchParams;
   const state = await resolveUserMembership();
 
   if (!state.configured) {
@@ -62,6 +67,17 @@ export default async function HomePage() {
   }
 
   if (!state.user) {
+    const errParam =
+      typeof params.error === "string" ? params.error : undefined;
+    const errDesc =
+      typeof params.error_description === "string"
+        ? params.error_description
+        : undefined;
+    if (errParam) {
+      const qs = new URLSearchParams({ error: errParam });
+      if (errDesc) qs.set("error_description", errDesc);
+      redirect(`/login?${qs.toString()}`);
+    }
     redirect("/login");
   }
 
