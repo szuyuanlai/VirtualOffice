@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { resolveUserMembership } from "@/lib/workspace-server";
+import { WorkspaceHubClient } from "@/components/hub/WorkspaceHubClient";
 import { Building2, Database, KeyRound } from "lucide-react";
 
 export const dynamic = "force-dynamic";
@@ -81,17 +82,12 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     redirect("/login");
   }
 
-  if (state.activeMembership) {
-    redirect("/office");
-  }
-
-  if (state.pendingMembership) {
-    redirect("/pending");
-  }
-
-  if (state.removedMembership) {
-    redirect("/removed");
-  }
-
-  redirect("/onboarding");
+  // Authenticated users ALWAYS land on the unified Workspace Hub (選擇辦公室介面)
+  return (
+    <WorkspaceHubClient
+      user={state.user}
+      profile={state.profile}
+      initialMemberships={state.visibleMemberships}
+    />
+  );
 }

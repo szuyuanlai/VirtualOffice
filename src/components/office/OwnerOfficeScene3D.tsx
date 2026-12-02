@@ -5,8 +5,8 @@ import { Canvas, ThreeEvent, useFrame } from "@react-three/fiber";
 import { Html, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import { getDeskPalette, getWallPalette } from "@/lib/office-theme";
-import { buildFloorTexture } from "@/lib/office-theme-3d";
 import { AvatarMesh3D } from "./AvatarMesh3D";
+import { CustomFloorMesh, StudioEnvironment } from "./StudioEnvironment";
 import type {
   DeskTheme,
   FloorStyle,
@@ -34,7 +34,7 @@ export interface OwnerOfficeScene3DProps {
 const SUITE_W = 15.6;
 const SUITE_D = 13.4;
 const EXIT_DOOR_POS: [number, number, number] = [-SUITE_W / 2 + 0.16, 0, 1.0];
-const EXIT_TRIGGER_POS: [number, number] = [-SUITE_W / 2 + 1.45, 1.0];
+const EXIT_TRIGGER_POS: [number, number] = [-SUITE_W / 2 + 0.85, 1.0];
 
 function buildExecutivePosterTexture(
   workspaceName: string,
@@ -197,24 +197,23 @@ function OwnerExitDoor3D({
     return () => tex.dispose();
   }, []);
 
+  const handleDoorOver = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(true);
+    document.body.style.cursor = "pointer";
+  };
+  const handleDoorOut = () => {
+    setHovered(false);
+    document.body.style.cursor = "auto";
+  };
+  const handleDoorClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    onExit();
+  };
+
   return (
-    <group
-      position={EXIT_DOOR_POS}
-      rotation={[0, Math.PI / 2, 0]}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHovered(true);
-        document.body.style.cursor = "pointer";
-      }}
-      onPointerOut={() => {
-        setHovered(false);
-        document.body.style.cursor = "auto";
-      }}
-      onClick={(e) => {
-        e.stopPropagation();
-        onExit();
-      }}
-    >
+    <group position={EXIT_DOOR_POS} rotation={[0, Math.PI / 2, 0]}>
+      {/* Exit floor mat (non-clickable — walking onto mat triggers exit) */}
       <mesh position={[0, 0.025, 0.85]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[2.6, 1.3]} />
         <meshStandardMaterial
@@ -224,64 +223,70 @@ function OwnerExitDoor3D({
         />
       </mesh>
 
-      {/* Identical Walnut & Gold Frame matching Entrance Door */}
-      <mesh position={[-1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
-      </mesh>
-      <mesh position={[1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
-      </mesh>
-      <mesh position={[0, 2.8, 0]} castShadow>
-        <boxGeometry args={[2.68, 0.18, 0.26]} />
-        <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
-      </mesh>
+      {/* Identical Walnut & Gold Frame + Door Leaves (strictly isolated click target) */}
+      <group
+        onPointerOver={handleDoorOver}
+        onPointerOut={handleDoorOut}
+        onClick={handleDoorClick}
+      >
+        <mesh position={[-1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
+        </mesh>
+        <mesh position={[1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
+        </mesh>
+        <mesh position={[0, 2.8, 0]} castShadow>
+          <boxGeometry args={[2.68, 0.18, 0.26]} />
+          <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
+        </mesh>
 
-      <mesh position={[-0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#573b26" : "#442c1c"}
-          roughness={0.38}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#573b26" : "#442c1c"}
-          roughness={0.38}
-        />
-      </mesh>
+        <mesh position={[-0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#573b26" : "#442c1c"}
+            roughness={0.38}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#573b26" : "#442c1c"}
+            roughness={0.38}
+          />
+        </mesh>
 
-      <mesh position={[-0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.76, 1.6]} />
-        <meshStandardMaterial
-          color="#fde68a"
-          emissive="#d97706"
-          emissiveIntensity={hovered ? 0.42 : 0.2}
-          transparent
-          opacity={0.75}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.76, 1.6]} />
-        <meshStandardMaterial
-          color="#fde68a"
-          emissive="#d97706"
-          emissiveIntensity={hovered ? 0.42 : 0.2}
-          transparent
-          opacity={0.75}
-        />
-      </mesh>
+        <mesh position={[-0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.76, 1.6]} />
+          <meshStandardMaterial
+            color="#fde68a"
+            emissive="#d97706"
+            emissiveIntensity={hovered ? 0.42 : 0.2}
+            transparent
+            opacity={0.75}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.76, 1.6]} />
+          <meshStandardMaterial
+            color="#fde68a"
+            emissive="#d97706"
+            emissiveIntensity={hovered ? 0.42 : 0.2}
+            transparent
+            opacity={0.75}
+          />
+        </mesh>
 
-      <mesh position={[-0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.048, 0.48, 0.06]} />
-        <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
-      </mesh>
-      <mesh position={[0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.048, 0.48, 0.06]} />
-        <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
-      </mesh>
+        <mesh position={[-0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.048, 0.48, 0.06]} />
+          <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
+        </mesh>
+        <mesh position={[0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.048, 0.48, 0.06]} />
+          <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
+        </mesh>
+      </group>
 
       <mesh position={[0, 3.25, 0.06]} castShadow>
         <boxGeometry args={[2.55, 0.72, 0.08]} />
@@ -331,7 +336,6 @@ function OwnerOfficeWorld({
 }: OwnerOfficeScene3DProps) {
   const wallPalette = useMemo(() => getWallPalette(wallColor), [wallColor]);
   const deskPalette = useMemo(() => getDeskPalette(deskTheme), [deskTheme]);
-  const [floorTex, setFloorTex] = useState<THREE.CanvasTexture | null>(null);
   const [deskHovered, setDeskHovered] = useState(false);
 
   const [avatarPos, setAvatarPos] = useState<[number, number]>([0.4, -2.5]);
@@ -340,12 +344,6 @@ function OwnerOfficeWorld({
   const keysRef = useRef<Set<string>>(new Set());
   const exitArmedRef = useRef(true);
   const [clickMarker, setClickMarker] = useState<[number, number] | null>(null);
-
-  useEffect(() => {
-    const tex = buildFloorTexture(floorStyle, 7, 6);
-    setFloorTex(tex);
-    return () => tex.dispose();
-  }, [floorStyle]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -433,12 +431,12 @@ function OwnerOfficeWorld({
         x - EXIT_TRIGGER_POS[0],
         z - EXIT_TRIGGER_POS[1]
       );
-      if (distToExit < 1.75 && exitArmedRef.current && !hideHtmlOverlays) {
+      if (distToExit < 1.05 && exitArmedRef.current && !hideHtmlOverlays) {
         exitArmedRef.current = false;
         targetRef.current = null;
         setClickMarker(null);
         onExitOwnerOffice();
-      } else if (distToExit > 2.65) {
+      } else if (distToExit > 2.1) {
         exitArmedRef.current = true;
       }
     }
@@ -454,8 +452,9 @@ function OwnerOfficeWorld({
   return (
     <>
       <color attach="background" args={[wallPalette.bgHex]} />
+      <StudioEnvironment />
       <hemisphereLight args={["#fffbeb", "#cbd5e1", 0.95]} />
-      <ambientLight intensity={0.44} />
+      <ambientLight intensity={0.45} />
       <directionalLight
         position={[9, 17, 11]}
         intensity={1.1}
@@ -464,19 +463,14 @@ function OwnerOfficeWorld({
         shadow-mapSize={[2048, 2048]}
       />
 
-      {/* Suite Floor */}
-      <mesh
-        rotation={[-Math.PI / 2, 0, 0]}
-        receiveShadow
+      {/* Suite Floor with Customizable Bright PBR Material */}
+      <CustomFloorMesh
+        floorStyle={floorStyle}
+        width={SUITE_W}
+        depth={SUITE_D}
+        position={[0, 0, 0]}
         onClick={handleFloorClick}
-      >
-        <planeGeometry args={[SUITE_W, SUITE_D]} />
-        {floorTex ? (
-          <meshStandardMaterial map={floorTex} roughness={0.82} />
-        ) : (
-          <meshStandardMaterial color="#e7d6be" roughness={0.85} />
-        )}
-      </mesh>
+      />
 
       {/* Luxury Warm Area Rug under Executive Desk & Guest Sofa */}
       <mesh position={[0.4, 0.015, 2.7]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
@@ -663,15 +657,26 @@ function OwnerOfficeWorld({
           <meshStandardMaterial color="#1e293b" roughness={0.65} />
         </mesh>
 
-        {/* Guest Accent Armchair on East side */}
-        <group position={[2.85, 0, -0.1]} rotation={[0, -Math.PI / 2, 0]}>
-          <mesh position={[0, 0.36, 0]} castShadow>
+        {/* Guest Red Accent Armchair on East side — rotated +Math.PI/2 so cushion faces LEFT toward coffee table & navy sofa */}
+        <group position={[2.85, 0, -0.1]} rotation={[0, Math.PI / 2, 0]}>
+          {/* Seat Cushion */}
+          <mesh position={[0, 0.36, 0]} castShadow receiveShadow>
             <boxGeometry args={[1.35, 0.54, 0.95]} />
-            <meshStandardMaterial color="#92400e" roughness={0.6} />
+            <meshStandardMaterial color="#991b1b" roughness={0.62} />
           </mesh>
+          {/* Backrest on outer East side (+0.38 local Z -> +X world) */}
           <mesh position={[0, 0.74, 0.38]} castShadow>
-            <boxGeometry args={[1.35, 0.5, 0.2]} />
-            <meshStandardMaterial color="#78350f" roughness={0.6} />
+            <boxGeometry args={[1.35, 0.52, 0.2]} />
+            <meshStandardMaterial color="#7f1d1d" roughness={0.62} />
+          </mesh>
+          {/* Matching Left & Right Armrests */}
+          <mesh position={[-0.6, 0.56, 0]} castShadow>
+            <boxGeometry args={[0.18, 0.38, 0.95]} />
+            <meshStandardMaterial color="#7f1d1d" roughness={0.62} />
+          </mesh>
+          <mesh position={[0.6, 0.56, 0]} castShadow>
+            <boxGeometry args={[0.18, 0.38, 0.95]} />
+            <meshStandardMaterial color="#7f1d1d" roughness={0.62} />
           </mesh>
         </group>
 

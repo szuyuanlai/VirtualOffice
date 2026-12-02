@@ -10,8 +10,9 @@ import {
   BellOff,
   Coffee,
   Crown,
+  DoorOpen,
   History,
-  LogOut,
+  Loader2,
   Monitor,
   Presentation,
   Shirt,
@@ -28,17 +29,19 @@ const STATUS_PRESETS = [
 ];
 
 interface HudToolbarProps {
+  workspaceId: string;
   currentMember: WorkspaceMember;
   currentZone: OfficeZone;
   inMeetingRoom: boolean;
   isDnd: boolean;
   statusNote: string;
+  leavingOffice?: boolean;
   onUpdateStatus: (note: string, dnd: boolean) => Promise<void>;
   onTeleport: (target: "seat" | "lounge") => void;
   onOpenMeetingLobby: () => void;
   onOpenMyDesk: () => void;
   onOpenWardrobe: () => void;
-  onClockOut: () => void;
+  onLeaveOffice: () => void;
   onOpenAttendanceHistory: () => void;
   chatOpen: boolean;
   totalUnread: number;
@@ -46,17 +49,19 @@ interface HudToolbarProps {
 }
 
 export function HudToolbar({
+  workspaceId,
   currentMember,
   currentZone,
   inMeetingRoom,
   isDnd,
   statusNote,
+  leavingOffice = false,
   onUpdateStatus,
   onTeleport,
   onOpenMeetingLobby,
   onOpenMyDesk,
   onOpenWardrobe,
-  onClockOut,
+  onLeaveOffice,
   onOpenAttendanceHistory,
   chatOpen,
   totalUnread,
@@ -169,21 +174,28 @@ export function HudToolbar({
           </div>
         )}
 
-        {/* Group 1: Attendance Clock-Out & History */}
+        {/* Group 1: Leave Office (returns to Workspace Hub WITHOUT signing out) & Attendance History */}
         <div className="flex items-center gap-1 border-r border-slate-800 pr-2">
           <button
             type="button"
-            onClick={onClockOut}
-            title="下班打卡（將角色登出空間並記錄時間）"
-            className="inline-flex items-center gap-1.5 rounded-2xl bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25"
+            disabled={leavingOffice}
+            onClick={onLeaveOffice}
+            title="記錄離開時間並返回「選擇辦公室大廳」（不會登出 Google 帳號）"
+            className="inline-flex items-center gap-1.5 rounded-2xl bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-50"
           >
-            <LogOut className="h-4 w-4" />
-            <span className="hidden sm:inline">下班打卡</span>
+            {leavingOffice ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <DoorOpen className="h-4 w-4" />
+            )}
+            <span className="hidden sm:inline">
+              {leavingOffice ? "離開中..." : "離開辦公室"}
+            </span>
           </button>
           <button
             type="button"
             onClick={onOpenAttendanceHistory}
-            title="查看個人上下班打卡紀錄"
+            title="查看個人進出辦公室打卡紀錄"
             className="rounded-2xl p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white"
           >
             <History className="h-4 w-4" />
@@ -310,10 +322,10 @@ export function HudToolbar({
           )}
         </button>
 
-        {/* Group 7: Owner Admin Dashboard Link */}
+        {/* Group 7: Owner Admin Dashboard Link (scoped to current workspaceId) */}
         {currentMember.role === "owner" && (
           <Link
-            href="/admin"
+            href={`/admin?workspaceId=${encodeURIComponent(workspaceId)}`}
             className="inline-flex items-center gap-1.5 rounded-2xl border border-amber-500/30 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/25"
           >
             <Crown className="h-4 w-4" />

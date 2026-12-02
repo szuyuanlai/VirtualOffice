@@ -6,14 +6,27 @@ import type { WorkspaceMember } from "@/types/database";
 
 export const dynamic = "force-dynamic";
 
-export default async function OfficePage() {
-  const state = await resolveUserMembership();
+interface OfficePageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function OfficePage({ searchParams }: OfficePageProps) {
+  const params = await searchParams;
+  const workspaceId =
+    typeof params.workspaceId === "string" ? params.workspaceId.trim() : null;
+
+  const state = await resolveUserMembership(workspaceId);
 
   if (!state.user) redirect("/login");
-  if (!state.activeMembership) redirect("/");
+
+  // Enforce explicit workspace selection: if no workspaceId or not an active member, return to Workspace Hub ("/")
+  if (!workspaceId || !state.selectedActiveMembership) {
+    redirect("/");
+  }
 
   const supabase = await createClient();
-  const workspace = state.activeMembership.workspaces;
+  const membership = state.selectedActiveMembership;
+  const workspace = membership.workspaces;
 
   const { data: members } = await supabase
     .from("workspace_members")
@@ -23,15 +36,36 @@ export default async function OfficePage() {
 
   const memberList = (members ?? []) as WorkspaceMember[];
   const baseCurrent =
-    memberList.find((m) => m.id === state.activeMembership!.id) ??
-    state.activeMembership;
+    memberList.find((m) => m.id === membership.id) ?? membership;
 
-  // Ensure Google OAuth avatar from user_metadata is available even before profiles sync
+  // When re-entering an office from the Workspace Hub after previously leaving,
+  // sync is_clocked_in = true and append a clock_in attendance log so DB stays accurate.
+  if (!baseCurrent.is_clocked_in) {
+    await Promise.all([
+      supabase
+        .from("workspace_members")
+        .update({ is_clocked_in: true })
+        .eq("id", baseCurrent.id),
+      supabase.from("attendance_logs").insert({
+        workspace_id: workspace.id,
+        member_id: baseCurrent.id,
+        user_id: baseCurrent.user_id,
+        action: "clock_in",
+        note: "進入辦公室自動打卡上線",
+      }),
+    ]);
+  }
+
+  const syncedMemberList = memberList.map((m) =>
+    m.id === baseCurrent.id ? { ...m, is_clocked_in: true } : m
+  );
+
   const resolvedAvatarUrl =
     baseCurrent.profiles?.avatar_url || state.user.avatarUrl || null;
 
   const enrichedCurrent: WorkspaceMember = {
     ...baseCurrent,
+    is_clocked_in: true,
     profiles: baseCurrent.profiles
       ? { ...baseCurrent.profiles, avatar_url: resolvedAvatarUrl }
       : state.profile
@@ -41,9 +75,10 @@ export default async function OfficePage() {
 
   return (
     <OfficeWorkspace
+      key={workspace.id}
       workspace={workspace}
       initialCurrentMember={enrichedCurrent}
-      initialMembers={memberList}
+      initialMembers={syncedMemberList}
       authAvatarUrl={resolvedAvatarUrl}
     />
   );

@@ -3,10 +3,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { getSeatIdsForCapacity } from "@/lib/office-layout";
 import {
+  buildDepartmentSeatRanges,
+  normalizeDepartmentsConfig,
+} from "@/lib/office-layout";
+import {
+  BANNER_BG_STYLE_OPTIONS,
+  BANNER_COLOR_SWATCHES,
+  BANNER_FONT_OPTIONS,
   DESK_THEME_OPTIONS,
   FLOOR_STYLE_OPTIONS,
+  normalizeBannerStyle,
   WALL_COLOR_OPTIONS,
 } from "@/lib/office-theme";
 import {
@@ -18,8 +25,13 @@ import {
 import { UserAvatar } from "@/components/common/UserAvatar";
 import { getDescendantIds, OrgChartTree } from "./OrgChartTree";
 import type {
+  BannerBgStyle,
+  BannerFontStyle,
+  BannerStyle,
+  DepartmentConfig,
   DeskTheme,
   FloorStyle,
+  LeftScreenType,
   MemberRole,
   SeatId,
   WallColor,
@@ -38,17 +50,23 @@ import {
   Crown,
   Eye,
   EyeOff,
+  Film,
   GitBranch,
   Image as ImageIcon,
   KeyRound,
+  LayoutGrid,
   Loader2,
+  MonitorPlay,
   Palette,
   PenLine,
+  Plus,
   RefreshCw,
   Save,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
+  Type,
   Upload,
   UserCheck,
   UserMinus,
@@ -56,13 +74,11 @@ import {
   XCircle,
 } from "lucide-react";
 
-const CAPACITY_PRESETS = [5, 10, 20, 30] as const;
-
 const DEPARTMENT_PRESETS = [
   "綜合部",
-  "工程部",
-  "產品部",
+  "研發部",
   "設計部",
+  "產品部",
   "行銷部",
   "業務部",
   "營運部",
@@ -97,12 +113,18 @@ export function AdminDashboard({
   const [confirmRemoveTarget, setConfirmRemoveTarget] =
     useState<WorkspaceMember | null>(null);
 
-  // Dynamic office max_capacity state
-  const initialCap = workspace.max_capacity ?? workspace.max_seats ?? 10;
-  const [workspaceCapacity, setWorkspaceCapacity] =
-    useState<number>(initialCap);
-  const [capacityDraft, setCapacityDraft] = useState<number>(initialCap);
-  const [updatingCapacity, setUpdatingCapacity] = useState(false);
+  // Dynamic Department-Based Desk Scaling state (1 Column = 1 Department)
+  const initialDepts = useMemo(
+    () =>
+      normalizeDepartmentsConfig(
+        workspace.departments_config,
+        workspace.max_capacity ?? workspace.max_seats ?? 6
+      ),
+    [workspace.departments_config, workspace.max_capacity, workspace.max_seats]
+  );
+  const [savedDepts, setSavedDepts] = useState<DepartmentConfig[]>(initialDepts);
+  const [deptDrafts, setDeptDrafts] = useState<DepartmentConfig[]>(initialDepts);
+  const [savingDepts, setSavingDepts] = useState(false);
 
   // Editable custom job_title & department drafts keyed by member.id
   const [jobTitleDrafts, setJobTitleDrafts] = useState<Record<string, string>>(
@@ -119,12 +141,12 @@ export function AdminDashboard({
   >(() => {
     const initial: Record<string, string> = {};
     initialMembers.forEach((m) => {
-      initial[m.id] = m.department?.trim() || "綜合部";
+      initial[m.id] = m.department?.trim() || initialDepts[0]?.name || "綜合部";
     });
     return initial;
   });
 
-  // North Wall Poster, Whiteboard & 3D Space Decor state
+  // North Wall Poster, Whiteboard, Company Signboard, West Multimedia Screen & 3D Space Decor state
   const [posterUrl, setPosterUrl] = useState<string>(
     workspace.poster_url ?? ""
   );
@@ -133,6 +155,24 @@ export function AdminDashboard({
     workspace.whiteboard_text ?? ""
   );
   const [savingWhiteboard, setSavingWhiteboard] = useState(false);
+
+  // North-Wall Top Company Name Signboard
+  const [bannerText, setBannerText] = useState<string>(
+    workspace.banner_text?.trim() || workspace.name
+  );
+  const [bannerStyle, setBannerStyle] = useState<BannerStyle>(() =>
+    normalizeBannerStyle(workspace.banner_style)
+  );
+  const [savingBanner, setSavingBanner] = useState(false);
+
+  // West-Wall 16:9 Large Multimedia Screen (Image / Video)
+  const [leftScreenUrl, setLeftScreenUrl] = useState<string>(
+    workspace.left_screen_url ?? ""
+  );
+  const [leftScreenType, setLeftScreenType] = useState<LeftScreenType>(
+    workspace.left_screen_type ?? null
+  );
+  const [uploadingLeftScreen, setUploadingLeftScreen] = useState(false);
 
   const [floorStyle, setFloorStyle] = useState<FloorStyle>(
     workspace.floor_style ?? "light_tile"
@@ -221,10 +261,12 @@ export function AdminDashboard({
         },
         (payload) => {
           const nextWs = payload.new as Partial<Workspace> | undefined;
-          const cap = nextWs?.max_capacity ?? nextWs?.max_seats;
-          if (typeof cap === "number" && cap >= 1) {
-            setWorkspaceCapacity(cap);
-            setCapacityDraft(cap);
+          if (nextWs?.departments_config) {
+            const norm = normalizeDepartmentsConfig(
+              nextWs.departments_config,
+              nextWs.max_capacity ?? nextWs.max_seats ?? 6
+            );
+            setSavedDepts(norm);
           }
         }
       )
@@ -235,9 +277,15 @@ export function AdminDashboard({
     };
   }, [reloadMembers, supabase, workspace.id]);
 
-  const seatIds = useMemo(
-    () => getSeatIdsForCapacity(workspaceCapacity),
-    [workspaceCapacity]
+  const {
+    totalCapacity: workspaceCapacity,
+    ranges: departmentRanges,
+    seatToDept,
+  } = useMemo(() => buildDepartmentSeatRanges(savedDepts), [savedDepts]);
+
+  const draftSeatPreview = useMemo(
+    () => buildDepartmentSeatRanges(deptDrafts),
+    [deptDrafts]
   );
 
   const pendingMembers = useMemo(
@@ -253,8 +301,9 @@ export function AdminDashboard({
     [members]
   );
 
+  // Owners have their own Private Suite and never occupy Lounge or department seats
   const loungeMembers = useMemo(
-    () => activeMembers.filter((m) => !m.seat_id),
+    () => activeMembers.filter((m) => m.role !== "owner" && !m.seat_id),
     [activeMembers]
   );
 
@@ -329,23 +378,33 @@ export function AdminDashboard({
 
   async function handleAssignOrSwapSeat(
     memberId: string,
-    targetSeat: SeatId | null
+    targetSeat: SeatId | null,
+    targetDepartment?: string | null
   ) {
     setBusyId(memberId);
     try {
+      const resolvedDept =
+        targetDepartment ?? (targetSeat ? seatToDept.get(targetSeat)?.name ?? null : null);
       const { data, error } = await supabase.rpc("assign_or_swap_seat", {
         p_member_id: memberId,
         p_target_seat_id: targetSeat,
+        p_target_department: resolvedDept,
       });
       if (error) throw error;
       await reloadMembers();
       const res = data as { action?: string } | null;
       if (res?.action === "swapped") {
-        flashBanner("success", `已完成座位對調（目標：${targetSeat}）！`);
+        flashBanner(
+          "success",
+          `已完成座位對調（目標：${targetSeat}${resolvedDept ? ` · ${resolvedDept}` : ""}）！`
+        );
       } else if (res?.action === "moved_to_lounge") {
         flashBanner("success", "已將該員工移至共享流動工位區（Lounge）。");
       } else {
-        flashBanner("success", `已指派座位 ${targetSeat}！`);
+        flashBanner(
+          "success",
+          `已指派座位 ${targetSeat}${resolvedDept ? `（${resolvedDept}）` : ""}！`
+        );
       }
       setSwapSourceMemberId(null);
     } catch (err) {
@@ -355,50 +414,111 @@ export function AdminDashboard({
     }
   }
 
-  async function handleUpdateCapacity(nextCapacity: number) {
-    const clamped = Math.max(1, Math.min(100, Math.floor(nextCapacity)));
-    if (Number.isNaN(clamped)) return;
-    setUpdatingCapacity(true);
+  function handleDepartmentCountChange(nextCount: number) {
+    const clamped = Math.max(1, Math.min(12, Math.floor(nextCount || 1)));
+    setDeptDrafts((prev) => {
+      if (clamped === prev.length) return prev;
+      if (clamped < prev.length) {
+        return prev.slice(0, clamped);
+      }
+      const next = [...prev];
+      const existingNames = new Set(prev.map((d) => d.name));
+      for (let i = prev.length; i < clamped; i += 1) {
+        const preset =
+          DEPARTMENT_PRESETS.find((n) => !existingNames.has(n)) ??
+          `部門 ${i + 1}`;
+        existingNames.add(preset);
+        next.push({
+          id: `dept-${Date.now()}-${i + 1}`,
+          name: preset,
+          desk_count: 4,
+        });
+      }
+      return next;
+    });
+  }
+
+  async function handleSaveDepartmentsConfig() {
+    if (deptDrafts.length === 0) return;
+    const totalDesks = deptDrafts.reduce(
+      (sum, d) => sum + Math.max(1, Math.min(50, d.desk_count)),
+      0
+    );
+    if (totalDesks > 100) {
+      flashBanner("error", "所有部門辦公桌總數不可超過 100 席，請調降桌數後重試。");
+      return;
+    }
+
+    setSavingDepts(true);
     try {
-      const { data, error } = await supabase.rpc("update_workspace_capacity", {
-        p_workspace_id: workspace.id,
-        p_new_capacity: clamped,
+      const cleanDepts: DepartmentConfig[] = deptDrafts.map((d, idx) => ({
+        id: d.id || `dept-${idx + 1}`,
+        name: d.name.trim() || `部門 ${idx + 1}`,
+        desk_count: Math.max(1, Math.min(50, Math.floor(d.desk_count || 1))),
+      }));
+
+      // Build rename mapping (oldName -> newName) matched by stable department id
+      const renamedMap: Record<string, string> = {};
+      savedDepts.forEach((oldDept) => {
+        const match = cleanDepts.find((c) => c.id === oldDept.id);
+        if (match && match.name !== oldDept.name) {
+          renamedMap[oldDept.name] = match.name;
+        }
       });
+
+      const { data, error } = await supabase.rpc(
+        "update_workspace_departments_config",
+        {
+          p_workspace_id: workspace.id,
+          p_departments: cleanDepts,
+          p_renamed_map: renamedMap,
+        }
+      );
       if (error) throw error;
 
       const res = data as {
-        old_capacity?: number;
-        new_capacity?: number;
+        total_capacity?: number;
+        departments_config?: DepartmentConfig[];
         reassigned_count?: number;
         moved_to_lounge_count?: number;
       } | null;
 
-      const appliedCap = res?.new_capacity ?? clamped;
-      setWorkspaceCapacity(appliedCap);
-      setCapacityDraft(appliedCap);
+      const appliedDepts = normalizeDepartmentsConfig(
+        res?.departments_config ?? cleanDepts,
+        res?.total_capacity ?? totalDesks
+      );
+      setSavedDepts(appliedDepts);
+      setDeptDrafts(appliedDepts);
       await reloadMembers();
 
       const reassigned = res?.reassigned_count ?? 0;
       const movedLounge = res?.moved_to_lounge_count ?? 0;
+      const totalApplied = res?.total_capacity ?? totalDesks;
       if (reassigned > 0 || movedLounge > 0) {
         const parts: string[] = [];
-        if (reassigned > 0) parts.push(`已自動遞補空位 ${reassigned} 人`);
+        if (reassigned > 0) parts.push(`部門內自動補位 ${reassigned} 人`);
         if (movedLounge > 0)
-          parts.push(`超出上限移至共享流動工位區 ${movedLounge} 人`);
+          parts.push(`超出部門桌數移入流動工位區 ${movedLounge} 人`);
         flashBanner(
           "success",
-          `已調整辦公室人數規模為 ${appliedCap} 人（SEAT-01 ~ SEAT-${String(appliedCap).padStart(2, "0")}），縮編自動處理完成：${parts.join("、")}。`
+          `已套用 ${appliedDepts.length} 個部門、總計 ${totalApplied} 席辦公桌（自動調度：${parts.join("、")}），3D 大廳即時重繪完成！`
         );
       } else {
         flashBanner(
           "success",
-          `已調整辦公室人數規模為 ${appliedCap} 人（SEAT-01 ~ SEAT-${String(appliedCap).padStart(2, "0")}），3D 辦公室空間將即時更新！`
+          `已套用 ${appliedDepts.length} 個部門、總計 ${totalApplied} 席辦公桌（老闆獨立辦公室另計），3D 辦公室已即時同步！`
         );
       }
     } catch (err) {
-      flashBanner("error", formatSupabaseError(err, "更新辦公室人數規模失敗"));
+      flashBanner(
+        "error",
+        formatSupabaseError(
+          err,
+          "套用部門規模失敗，請確認已執行 supabase/update_office_v5.sql"
+        )
+      );
     } finally {
-      setUpdatingCapacity(false);
+      setSavingDepts(false);
     }
   }
 
@@ -544,6 +664,129 @@ export function AdminDashboard({
     }
   }
 
+  async function handleSaveBanner(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingBanner(true);
+    try {
+      const nextText = bannerText.trim() || workspace.name;
+      const { error } = await supabase
+        .from("workspaces")
+        .update({
+          banner_text: nextText,
+          banner_style: bannerStyle,
+        })
+        .eq("id", workspace.id);
+      if (error) throw error;
+      setBannerText(nextText);
+      flashBanner(
+        "success",
+        "大廳北側上方公司名稱招牌已更新並即時同步至 3D 空間！"
+      );
+    } catch (err) {
+      flashBanner(
+        "error",
+        formatSupabaseError(
+          err,
+          "儲存公司招牌失敗，請確認已執行 supabase/update_office_v5.sql"
+        )
+      );
+    } finally {
+      setSavingBanner(false);
+    }
+  }
+
+  async function handleUploadLeftScreen(
+    e: React.ChangeEvent<HTMLInputElement>,
+    expectedType: "image" | "video"
+  ) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const isVideo =
+      file.type === "video/mp4" ||
+      file.type === "video/webm" ||
+      file.type.startsWith("video/");
+    const isImage = file.type.startsWith("image/");
+
+    if (expectedType === "video" && !isVideo) {
+      flashBanner("error", "請選擇 MP4 或 WebM 格式的影片檔案");
+      e.target.value = "";
+      return;
+    }
+    if (expectedType === "image" && !isImage) {
+      flashBanner("error", "請選擇 PNG / JPG / WebP 圖片檔案");
+      e.target.value = "";
+      return;
+    }
+
+    setUploadingLeftScreen(true);
+    try {
+      const ext =
+        file.name.split(".").pop()?.toLowerCase() ||
+        (expectedType === "video" ? "mp4" : "png");
+      const storagePath = `${workspace.id}/left-screen-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from("workspace-assets")
+        .upload(storagePath, file, {
+          contentType: file.type,
+          upsert: true,
+        });
+      if (upErr) throw upErr;
+
+      const { data: pub } = supabase.storage
+        .from("workspace-assets")
+        .getPublicUrl(storagePath);
+
+      const nextUrl = pub.publicUrl;
+      const { error: wsErr } = await supabase
+        .from("workspaces")
+        .update({
+          left_screen_url: nextUrl,
+          left_screen_type: expectedType,
+        })
+        .eq("id", workspace.id);
+      if (wsErr) throw wsErr;
+
+      setLeftScreenUrl(nextUrl);
+      setLeftScreenType(expectedType);
+      flashBanner(
+        "success",
+        expectedType === "video"
+          ? "影片已上傳至左側 16:9 大布幕，所有在線成員的 3D 辦公室將立即循環播放！"
+          : "圖片已上傳至左側 16:9 大布幕並即時同步至 3D 辦公室！"
+      );
+    } catch (err) {
+      flashBanner(
+        "error",
+        formatSupabaseError(
+          err,
+          "上傳大布幕媒體失敗，請確認已執行 supabase/update_office_v5.sql（支援圖片與 MP4/WebM）"
+        )
+      );
+    } finally {
+      setUploadingLeftScreen(false);
+      e.target.value = "";
+    }
+  }
+
+  async function handleClearLeftScreen() {
+    setUploadingLeftScreen(true);
+    try {
+      const { error } = await supabase
+        .from("workspaces")
+        .update({ left_screen_url: null, left_screen_type: null })
+        .eq("id", workspace.id);
+      if (error) throw error;
+      setLeftScreenUrl("");
+      setLeftScreenType(null);
+      flashBanner("success", "已清除左側牆面大布幕內容並恢復待機畫面。");
+    } catch (err) {
+      flashBanner("error", formatSupabaseError(err, "清除大布幕失敗"));
+    } finally {
+      setUploadingLeftScreen(false);
+    }
+  }
+
   async function handleSaveWhiteboard(e: React.FormEvent) {
     e.preventDefault();
     setSavingWhiteboard(true);
@@ -615,13 +858,20 @@ export function AdminDashboard({
       {/* Top Navigation */}
       <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
             <Link
-              href="/office"
+              href={`/office?workspaceId=${workspace.id}`}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-indigo-500/40 hover:text-white"
             >
               <ArrowLeft className="h-4 w-4" />
               返回 3D 辦公室
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs font-medium text-slate-400 transition hover:border-slate-700 hover:text-white"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              切換辦公室
             </Link>
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
@@ -852,6 +1102,294 @@ export function AdminDashboard({
                   </button>
                 </div>
               </form>
+            </section>
+
+            {/* NEW Section: North-Wall Top Customizable Company Signboard */}
+            <section className="rounded-3xl border border-indigo-500/30 bg-slate-900/70 p-6">
+              <div className="mb-5">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                  <Type className="h-5 w-5 text-indigo-400" />
+                  大廳正面公司名稱招牌（懸掛於北側海報與白板正上方）
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  自由設定大廳北牆最上方的公司名稱文字、字體風格、文字顏色與招牌底板樣式，採高解析動態畫布即時繪製。
+                </p>
+              </div>
+
+              {/* Live Signboard Preview */}
+              <div
+                className={`mb-5 flex min-h-[96px] items-center justify-center rounded-2xl px-6 py-4 text-center transition ${
+                  bannerStyle.bgStyle === "dark_gold"
+                    ? "border-2 border-amber-400 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 shadow-xl"
+                    : bannerStyle.bgStyle === "minimal_white"
+                    ? "border-2 border-slate-300 bg-white shadow-lg"
+                    : bannerStyle.bgStyle === "neon_glow"
+                    ? "border-2 border-cyan-400/80 bg-[#090d1f] shadow-[0_0_25px_rgba(56,189,248,0.3)]"
+                    : "border border-dashed border-slate-700 bg-slate-200/90"
+                }`}
+              >
+                <span
+                  className="text-2xl font-bold tracking-wide sm:text-3xl"
+                  style={{
+                    color: bannerStyle.color,
+                    fontFamily:
+                      BANNER_FONT_OPTIONS.find((f) => f.id === bannerStyle.font)
+                        ?.cssFamily ?? "sans-serif",
+                    textShadow:
+                      bannerStyle.bgStyle === "neon_glow"
+                        ? `0 0 14px ${bannerStyle.color}, 0 0 28px ${bannerStyle.color}`
+                        : bannerStyle.bgStyle === "none_3d"
+                        ? "2px 3px 0 rgba(15,23,42,0.32)"
+                        : "none",
+                  }}
+                >
+                  {bannerText.trim() || workspace.name}
+                </span>
+              </div>
+
+              <form onSubmit={handleSaveBanner} className="space-y-5">
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-bold text-slate-200">
+                      招牌顯示文字 (banner_text)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={bannerText}
+                      onChange={(e) => setBannerText(e.target.value)}
+                      placeholder={workspace.name}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-bold text-slate-200">
+                      文字顏色
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {BANNER_COLOR_SWATCHES.map((swatch) => {
+                        const selected =
+                          bannerStyle.color.toLowerCase() ===
+                          swatch.hex.toLowerCase();
+                        return (
+                          <button
+                            key={swatch.hex}
+                            type="button"
+                            onClick={() =>
+                              setBannerStyle((prev) => ({
+                                ...prev,
+                                color: swatch.hex,
+                              }))
+                            }
+                            title={swatch.label}
+                            className={`flex h-9 w-9 items-center justify-center rounded-full border-2 transition ${
+                              selected
+                                ? "scale-110 border-amber-400 ring-2 ring-amber-400/50"
+                                : "border-slate-600 hover:scale-105"
+                            }`}
+                            style={{ backgroundColor: swatch.hex }}
+                          >
+                            {selected && (
+                              <Check
+                                className={`h-4 w-4 ${
+                                  swatch.hex === "#ffffff" ||
+                                  swatch.hex === "#fbbf24"
+                                    ? "text-slate-900"
+                                    : "text-white"
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div>
+                    <div className="mb-2 text-xs font-bold text-slate-200">
+                      字體風格
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {BANNER_FONT_OPTIONS.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() =>
+                            setBannerStyle((prev) => ({
+                              ...prev,
+                              font: f.id as BannerFontStyle,
+                            }))
+                          }
+                          className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                            bannerStyle.font === f.id
+                              ? "border-indigo-400 bg-indigo-500/20 text-white"
+                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
+                          }`}
+                          style={{ fontFamily: f.cssFamily }}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-2 text-xs font-bold text-slate-200">
+                      招牌底框風格
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {BANNER_BG_STYLE_OPTIONS.map((bg) => (
+                        <button
+                          key={bg.id}
+                          type="button"
+                          onClick={() =>
+                            setBannerStyle((prev) => ({
+                              ...prev,
+                              bgStyle: bg.id as BannerBgStyle,
+                              color:
+                                bg.id === "minimal_white" &&
+                                prev.color === "#ffffff"
+                                  ? "#0f172a"
+                                  : bg.id !== "minimal_white" &&
+                                    bg.id !== "none_3d" &&
+                                    prev.color === "#0f172a"
+                                  ? "#ffffff"
+                                  : prev.color,
+                            }))
+                          }
+                          className={`rounded-xl border px-3 py-2 text-left transition ${
+                            bannerStyle.bgStyle === bg.id
+                              ? "border-amber-400 bg-amber-500/15 text-white"
+                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="text-xs font-bold">{bg.label}</div>
+                          <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                            {bg.desc}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingBanner}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
+                  >
+                    {savingBanner ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    <span>儲存並即時更新北側公司招牌</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            {/* NEW Section: West-Wall Large 16:9 Multimedia Screen (Image or Looping Video) */}
+            <section className="rounded-3xl border border-cyan-500/30 bg-slate-900/70 p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                    <MonitorPlay className="h-5 w-5 text-cyan-400" />
+                    左側牆面 16:9 大型多媒體布幕（支援圖片或影片播放）
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-400">
+                    上傳公司形象海報圖片或 MP4 / WebM 宣傳影片至西側牆面大布幕。影片將於 3D 大廳自動循環靜音播放，員工點擊 3D 布幕可自由切換聲音。
+                  </p>
+                </div>
+                <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-cyan-300">
+                  目前模式：
+                  {leftScreenUrl && leftScreenType === "video"
+                    ? "影片循環播放中"
+                    : leftScreenUrl && leftScreenType === "image"
+                    ? "圖片滿版展示中"
+                    : "預設待機畫面"}
+                </span>
+              </div>
+
+              <div className="mb-4 flex aspect-video max-h-[340px] w-full items-center justify-center overflow-hidden rounded-2xl border border-slate-700 bg-slate-950">
+                {leftScreenUrl && leftScreenType === "video" ? (
+                  <video
+                    key={leftScreenUrl}
+                    src={leftScreenUrl}
+                    controls
+                    loop
+                    muted
+                    playsInline
+                    crossOrigin="anonymous"
+                    className="h-full w-full object-contain"
+                  />
+                ) : leftScreenUrl && leftScreenType === "image" ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={leftScreenUrl}
+                    alt="左側牆面多媒體布幕預覽"
+                    crossOrigin="anonymous"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="p-6 text-center">
+                    <MonitorPlay className="mx-auto mb-2 h-10 w-10 text-slate-600" />
+                    <p className="text-xs text-slate-400">
+                      尚未上傳左側大布幕媒體，3D 大廳西側牆面目前顯示預設待機畫面
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-500">
+                  {uploadingLeftScreen ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ImageIcon className="h-4 w-4" />
+                  )}
+                  <span>上傳展示圖片 (image/*)</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={uploadingLeftScreen}
+                    onChange={(e) => void handleUploadLeftScreen(e, "image")}
+                    className="hidden"
+                  />
+                </label>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500">
+                  {uploadingLeftScreen ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Film className="h-4 w-4" />
+                  )}
+                  <span>上傳宣傳影片 (MP4 / WebM)</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm"
+                    disabled={uploadingLeftScreen}
+                    onChange={(e) => void handleUploadLeftScreen(e, "video")}
+                    className="hidden"
+                  />
+                </label>
+
+                {leftScreenUrl && (
+                  <button
+                    type="button"
+                    disabled={uploadingLeftScreen}
+                    onClick={() => void handleClearLeftScreen()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    一鍵清除布幕
+                  </button>
+                )}
+              </div>
             </section>
 
             <div className="grid gap-6 lg:grid-cols-2">
@@ -1125,72 +1663,64 @@ export function AdminDashboard({
               )}
             </section>
 
-            {/* Section 2.5: Dynamic Office Capacity Management (max_capacity + Downsizing Auto-Reassignment) */}
+            {/* Section 2.5: Department & Desk Count Scaling (1 Column = 1 Department, Owner Suite separate) */}
             <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <h2 className="flex items-center gap-2 text-lg font-bold text-white">
                     <SlidersHorizontal className="h-5 w-5 text-cyan-400" />
-                    辦公室人數規模設定（目前上限：{workspaceCapacity} 人）
+                    部門與辦公桌規模設定（一排一個部門 · 總桌數{" "}
+                    {draftSeatPreview.totalCapacity} 席）
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                    自由擴增或縮減 3D 辦公室專屬座位總數（SEAT-01 ~ SEAT-
-                    {String(workspaceCapacity).padStart(2, "0")}
-                    ）。若向下縮編人數，系統會自動將原座位超出上限的員工依序遞補至現有空位；超出總數者將自動移至共享流動工位區。
+                    3D 主大廳將依下方設定為每個部門獨立生成一排辦公區（最前方 1
+                    張 2 倍寬主管大桌 + 後方面對面併桌員工桌），即使無人入座也會完整顯示實體空桌；
+                    <strong className="text-amber-300">
+                      老闆獨立辦公室另計，不佔用部門桌數
+                    </strong>
+                    。縮編或刪除部門時，超編員工將自動補入部門空位或移至流動工位區。
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {CAPACITY_PRESETS.map((cap) => {
-                    const isCurrent = workspaceCapacity === cap;
-                    const isSelected = capacityDraft === cap;
-                    return (
-                      <button
-                        key={cap}
-                        type="button"
-                        disabled={updatingCapacity}
-                        onClick={() => setCapacityDraft(cap)}
-                        className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                          isSelected
-                            ? "border-cyan-400 bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/40"
-                            : isCurrent
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                            : "border-slate-700 bg-slate-950/80 text-slate-300 hover:border-slate-600 hover:text-white"
-                        }`}
-                      >
-                        {cap} 人{isCurrent ? "（目前）" : ""}
-                      </button>
-                    );
-                  })}
-
-                  <div className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5">
-                    <span className="text-[11px] text-slate-400">自訂</span>
+                  <div className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs">
+                    <span className="text-slate-400">部門數量</span>
                     <input
                       type="number"
                       min={1}
-                      max={100}
-                      disabled={updatingCapacity}
-                      value={capacityDraft}
+                      max={12}
+                      disabled={savingDepts}
+                      value={deptDrafts.length}
                       onChange={(e) => {
                         const val = Number.parseInt(e.target.value, 10);
                         if (!Number.isNaN(val)) {
-                          setCapacityDraft(Math.max(1, Math.min(100, val)));
+                          handleDepartmentCountChange(val);
                         }
                       }}
-                      className="w-14 bg-transparent text-center font-mono text-xs font-bold text-white focus:outline-none"
+                      className="w-12 rounded-lg bg-slate-900 px-1.5 py-0.5 text-center font-mono font-bold text-cyan-300 focus:outline-none"
                     />
-                    <span className="text-[11px] text-slate-400">人</span>
+                    <span className="text-slate-400">個部門</span>
                   </div>
 
                   <button
                     type="button"
-                    disabled={
-                      updatingCapacity || capacityDraft === workspaceCapacity
+                    disabled={savingDepts || deptDrafts.length >= 12}
+                    onClick={() =>
+                      handleDepartmentCountChange(deptDrafts.length + 1)
                     }
-                    onClick={() => void handleUpdateCapacity(capacityDraft)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/40 bg-indigo-500/15 px-3 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 disabled:opacity-40"
                   >
-                    {updatingCapacity ? (
+                    <Plus className="h-3.5 w-3.5" />
+                    新增部門
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingDepts}
+                    onClick={() => void handleSaveDepartmentsConfig()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-bold text-white shadow transition hover:bg-cyan-500 disabled:opacity-50"
+                  >
+                    {savingDepts ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Save className="h-3.5 w-3.5" />
@@ -1200,26 +1730,115 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              {capacityDraft < workspaceCapacity && (
-                <div className="mt-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-                  提醒：您正準備將辦公室由 {workspaceCapacity} 人縮編為{" "}
-                  {capacityDraft} 人。按下「套用規模變更」後，原本座位編號大於
-                  SEAT-{String(capacityDraft).padStart(2, "0")}{" "}
-                  的同仁將自動依序遞補空位或移入共享流動工位區。
-                </div>
-              )}
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {deptDrafts.map((dept, idx) => {
+                  const previewRange = draftSeatPreview.ranges[idx];
+                  const firstSeat = previewRange?.seatIds[0] ?? "SEAT-01";
+                  const lastSeat =
+                    previewRange?.seatIds[previewRange.seatIds.length - 1] ??
+                    firstSeat;
+                  return (
+                    <div
+                      key={dept.id}
+                      className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-950/75 p-4"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-lg bg-indigo-500/20 px-2 py-0.5 text-[11px] font-bold text-indigo-300">
+                          第 {idx + 1} 排部門
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400">
+                          {firstSeat}
+                          {lastSeat !== firstSeat ? ` ~ ${lastSeat}` : ""}
+                        </span>
+                        {deptDrafts.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={savingDepts}
+                            onClick={() =>
+                              setDeptDrafts((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            title="刪除此部門"
+                            className="rounded-lg p-1 text-slate-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-2">
+                          <label className="mb-1 block text-[10px] text-slate-400">
+                            部門名稱
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={24}
+                            list="vo-department-presets"
+                            value={dept.name}
+                            onChange={(e) => {
+                              const nextName = e.target.value;
+                              setDeptDrafts((prev) =>
+                                prev.map((d, i) =>
+                                  i === idx ? { ...d, name: nextName } : d
+                                )
+                              );
+                            }}
+                            placeholder="例如：研發部"
+                            className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-white placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[10px] text-slate-400">
+                            辦公桌數
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={dept.desk_count}
+                            onChange={(e) => {
+                              const val = Number.parseInt(e.target.value, 10);
+                              setDeptDrafts((prev) =>
+                                prev.map((d, i) =>
+                                  i === idx
+                                    ? {
+                                        ...d,
+                                        desk_count: Number.isNaN(val)
+                                          ? 1
+                                          : Math.max(1, Math.min(50, val)),
+                                      }
+                                    : d
+                                )
+                              );
+                            }}
+                            className="w-full rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-center font-mono text-xs font-bold text-cyan-300 focus:border-cyan-500 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="text-[10px] text-slate-500">
+                        含前排主管大桌 1 席（{firstSeat}）＋ 面對面員工桌{" "}
+                        {Math.max(0, dept.desk_count - 1)} 席
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </section>
 
-            {/* Section 3: Dynamic Dedicated Seat Anchors + Shared Lounge Interactive Map */}
+            {/* Section 3: Department-Partitioned Dynamic Seat Map + Shared Lounge */}
             <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="flex items-center gap-2 text-lg font-bold text-white">
                     <ArrowLeftRight className="h-5 w-5 text-indigo-400" />
-                    動態座位圖（{workspaceCapacity} 個專屬座位錨點 + 共享流動工位區）
+                    動態座位圖（依部門分區 · 共 {departmentRanges.length} 部門 /{" "}
+                    {workspaceCapacity} 席 + 流動工位區）
                   </h2>
                   <p className="mt-1 text-xs text-slate-400">
-                    點擊任意在座員工可啟動「快速對調／移動」，再點擊目標座位（空位直接移動，有人則自動對調）或點選流動工位區釋出座位。3D 空間會依照下方員工所屬「部門」自動分區排列。
+                    點擊任意在座或流動工位員工啟動「快速移動／對調」，再點選目標部門座位即可指派並自動同步所屬部門。
                   </p>
                 </div>
                 {swapSourceMember && (
@@ -1240,86 +1859,124 @@ export function AdminDashboard({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                {seatIds.map((seatId) => {
-                  const occupant = seatOccupantMap.get(seatId);
-                  const isSelectedSource =
-                    occupant && occupant.id === swapSourceMemberId;
-                  const canDropHere =
-                    Boolean(swapSourceMemberId) &&
-                    occupant?.id !== swapSourceMemberId;
-
+              <div className="space-y-5">
+                {departmentRanges.map((range, deptIdx) => {
+                  const seatedInDept = range.seatIds.filter((sid) =>
+                    seatOccupantMap.has(sid)
+                  ).length;
                   return (
-                    <button
-                      key={seatId}
-                      type="button"
-                      onClick={() => {
-                        if (swapSourceMemberId) {
-                          if (occupant?.id === swapSourceMemberId) {
-                            setSwapSourceMemberId(null);
-                          } else {
-                            void handleAssignOrSwapSeat(
-                              swapSourceMemberId,
-                              seatId
-                            );
-                          }
-                        } else if (occupant) {
-                          setSwapSourceMemberId(occupant.id);
-                        }
-                      }}
-                      className={`flex min-h-[104px] flex-col justify-between rounded-2xl border p-3.5 text-left transition ${
-                        isSelectedSource
-                          ? "border-indigo-400 bg-indigo-500/20 ring-2 ring-indigo-400/50"
-                          : canDropHere
-                          ? "border-cyan-400/60 bg-cyan-500/10 hover:bg-cyan-500/20"
-                          : occupant
-                          ? "border-slate-700 bg-slate-950/70 hover:border-indigo-500/50"
-                          : "border-dashed border-slate-800 bg-slate-950/30 hover:border-slate-700"
-                      }`}
+                    <div
+                      key={range.id}
+                      className="rounded-2xl border border-slate-800 bg-slate-950/50 p-4"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs font-bold text-slate-400">
-                          {seatId}
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-lg bg-indigo-600/25 px-2 py-0.5 text-xs font-bold text-indigo-300">
+                            第 {deptIdx + 1} 排
+                          </span>
+                          <h3 className="text-sm font-bold text-white">
+                            {range.name}
+                          </h3>
+                          <span className="font-mono text-xs text-slate-400">
+                            ({range.seatIds[0]}
+                            {range.seatIds.length > 1
+                              ? ` ~ ${range.seatIds[range.seatIds.length - 1]}`
+                              : ""}
+                            )
+                          </span>
+                        </div>
+                        <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300">
+                          已入座 {seatedInDept} / {range.desk_count} 席
                         </span>
-                        {occupant ? (
-                          <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                        ) : (
-                          <span className="text-[10px] text-slate-600">空位</span>
-                        )}
                       </div>
 
-                      {occupant ? (
-                        <div className="mt-2">
-                          <div className="truncate text-sm font-semibold text-white">
-                            {occupant.display_name}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1 truncate text-[11px] text-slate-400">
-                            {occupant.role !== "owner" && (
-                              <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] text-teal-300">
-                                {occupant.department?.trim() || "綜合部"}
-                              </span>
-                            )}
-                            <span className="truncate">
-                              {occupant.job_title?.trim() ||
-                                formatRoleLabel(occupant.role)}
-                            </span>
-                            {canDropHere && (
-                              <span className="text-cyan-300">· 點擊對調</span>
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="mt-2 text-xs text-slate-500">
-                          {canDropHere ? (
-                            <span className="font-medium text-cyan-300">
-                              點擊指派至此空位
-                            </span>
-                          ) : (
-                            "尚未指派"
-                          )}
-                        </div>
-                      )}
-                    </button>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-5">
+                        {range.seatIds.map((seatId, sIdx) => {
+                          const occupant = seatOccupantMap.get(seatId);
+                          const isManagerDesk = sIdx === 0;
+                          const isSelectedSource =
+                            occupant && occupant.id === swapSourceMemberId;
+                          const canDropHere =
+                            Boolean(swapSourceMemberId) &&
+                            occupant?.id !== swapSourceMemberId;
+
+                          return (
+                            <button
+                              key={seatId}
+                              type="button"
+                              onClick={() => {
+                                if (swapSourceMemberId) {
+                                  if (occupant?.id === swapSourceMemberId) {
+                                    setSwapSourceMemberId(null);
+                                  } else {
+                                    void handleAssignOrSwapSeat(
+                                      swapSourceMemberId,
+                                      seatId,
+                                      range.name
+                                    );
+                                  }
+                                } else if (occupant) {
+                                  setSwapSourceMemberId(occupant.id);
+                                }
+                              }}
+                              className={`flex min-h-[104px] flex-col justify-between rounded-2xl border p-3 text-left transition ${
+                                isSelectedSource
+                                  ? "border-indigo-400 bg-indigo-500/20 ring-2 ring-indigo-400/50"
+                                  : canDropHere
+                                  ? "border-cyan-400/60 bg-cyan-500/10 hover:bg-cyan-500/20"
+                                  : occupant
+                                  ? "border-slate-700 bg-slate-900/90 hover:border-indigo-500/50"
+                                  : "border-dashed border-slate-800 bg-slate-950/40 hover:border-slate-700"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-mono text-xs font-bold text-slate-300">
+                                  {seatId}
+                                </span>
+                                {isManagerDesk ? (
+                                  <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-300">
+                                    主管大桌
+                                  </span>
+                                ) : occupant ? (
+                                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                                ) : (
+                                  <span className="text-[10px] text-slate-600">
+                                    空位
+                                  </span>
+                                )}
+                              </div>
+
+                              {occupant ? (
+                                <div className="mt-2">
+                                  <div className="truncate text-sm font-semibold text-white">
+                                    {occupant.display_name}
+                                  </div>
+                                  <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                                    {occupant.job_title?.trim() ||
+                                      formatRoleLabel(occupant.role)}
+                                    {canDropHere && (
+                                      <span className="ml-1 text-cyan-300">
+                                        · 對調
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="mt-2 text-xs text-slate-500">
+                                  {canDropHere ? (
+                                    <span className="font-medium text-cyan-300">
+                                      點擊指派至此空位
+                                    </span>
+                                  ) : (
+                                    "尚未指派"
+                                  )}
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   );
                 })}
               </div>
@@ -1406,7 +2063,12 @@ export function AdminDashboard({
               </div>
 
               <datalist id="vo-department-presets">
-                {DEPARTMENT_PRESETS.map((dept) => (
+                {Array.from(
+                  new Set([
+                    ...savedDepts.map((d) => d.name),
+                    ...DEPARTMENT_PRESETS,
+                  ])
+                ).map((dept) => (
                   <option key={dept} value={dept} />
                 ))}
               </datalist>
@@ -1603,32 +2265,52 @@ export function AdminDashboard({
                           </td>
 
                           <td className="py-3.5 pr-4">
-                            <select
-                              aria-label="指派或對調座位"
-                              disabled={busyId === m.id}
-                              value={m.seat_id || ""}
-                              onChange={(e) =>
-                                void handleAssignOrSwapSeat(
-                                  m.id,
-                                  (e.target.value || null) as SeatId | null
-                                )
-                              }
-                              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                            >
-                              <option value="">共享流動工位區 (Lounge)</option>
-                              {seatIds.map((sid) => {
-                                const occ = seatOccupantMap.get(sid);
-                                const label =
-                                  occ && occ.id !== m.id
-                                    ? `${sid}（與 ${occ.display_name} 對調）`
-                                    : sid;
-                                return (
-                                  <option key={sid} value={sid}>
-                                    {label}
-                                  </option>
-                                );
-                              })}
-                            </select>
+                            {m.role === "owner" ? (
+                              <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300">
+                                <Crown className="h-3 w-3" />
+                                老闆獨立辦公室（另計）
+                              </span>
+                            ) : (
+                              <select
+                                aria-label="指派或對調座位"
+                                disabled={busyId === m.id}
+                                value={m.seat_id || ""}
+                                onChange={(e) => {
+                                  const nextSid = (e.target.value ||
+                                    null) as SeatId | null;
+                                  void handleAssignOrSwapSeat(
+                                    m.id,
+                                    nextSid,
+                                    nextSid
+                                      ? seatToDept.get(nextSid)?.name ?? null
+                                      : null
+                                  );
+                                }}
+                                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                              >
+                                <option value="">共享流動工位區 (Lounge)</option>
+                                {departmentRanges.map((range) => (
+                                  <optgroup
+                                    key={range.id}
+                                    label={`${range.name}（${range.desk_count} 席）`}
+                                  >
+                                    {range.seatIds.map((sid, idx) => {
+                                      const occ = seatOccupantMap.get(sid);
+                                      const tag = idx === 0 ? " [主管桌]" : "";
+                                      const label =
+                                        occ && occ.id !== m.id
+                                          ? `${sid}${tag}（與 ${occ.display_name} 對調）`
+                                          : `${sid}${tag}`;
+                                      return (
+                                        <option key={sid} value={sid}>
+                                          {label}
+                                        </option>
+                                      );
+                                    })}
+                                  </optgroup>
+                                ))}
+                              </select>
+                            )}
                           </td>
 
                           <td className="py-3.5 text-right">

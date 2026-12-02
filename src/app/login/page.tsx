@@ -211,16 +211,16 @@ export default function LoginPage() {
             </div>
             <div className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-2.5">
               <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>支援 3D 俯視漫遊與一鍵省電純介面模式自由切換</span>
+              <span>單一帳號支援加入與切換多間虛擬辦公室，部門空間即時客製化</span>
             </div>
           </div>
         </div>
 
         {/* Right auth panel */}
         <div className="flex flex-col justify-center p-8 md:p-10">
-          <h2 className="text-xl font-bold text-white">歡迎回到辦公室</h2>
+          <h2 className="text-xl font-bold text-white">歡迎來到 VirtualOffice</h2>
           <p className="mt-1.5 text-sm text-slate-400">
-            使用 Google 帳號登入。核准後的正式成員每日登入將直接進入辦公室。
+            使用 Google 帳號登入後，將進入「選擇辦公室大廳」自由切換已加入的辦公室、加入新公司或建立團隊空間。
           </p>
 
           {error && (

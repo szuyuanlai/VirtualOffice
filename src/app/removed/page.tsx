@@ -32,11 +32,11 @@ export default function RemovedPage() {
 
         <div className="mt-6 flex flex-col gap-3">
           <Link
-            href="/onboarding"
+            href="/"
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-indigo-500"
           >
             <Building2 className="h-4 w-4" />
-            加入其他公司或建立新辦公室
+            返回選擇辦公室大廳
           </Link>
           <button
             type="button"

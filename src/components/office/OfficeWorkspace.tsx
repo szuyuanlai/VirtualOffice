@@ -139,10 +139,12 @@ export function OfficeWorkspace({
     useState<WorkspaceMember[]>(initialMembers);
   const [currentMemberState, setCurrentMemberState] =
     useState<WorkspaceMember | null>(initialCurrentMember);
+  const [isLeavingOffice, setIsLeavingOffice] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const leaveLockRef = useRef(false);
   const logoutLockRef = useRef(false);
 
-  // Non-null fallbacks solely for unconditional hook calls while tearing down on logout
+  // Non-null fallbacks solely for unconditional hook calls while tearing down on leave/logout
   const activeWorkspace = workspaceState ?? workspace;
   const currentMember = currentMemberState ?? initialCurrentMember;
 
@@ -152,12 +154,17 @@ export function OfficeWorkspace({
   );
 
   const workspaceCapacity =
-    activeWorkspace.max_capacity ?? activeWorkspace.max_seats ?? 10;
+    activeWorkspace.max_capacity ?? activeWorkspace.max_seats ?? 6;
 
-  // Dynamic programmatic 3D Office Layout (face-to-face paired desks, 2x perpendicular manager desks, 4-element North wall)
+  // Dynamic programmatic 3D Office Layout (strictly 1 Column = 1 Department from departments_config)
   const layout = useMemo(
-    () => computeDynamicOfficeLayout(activeMembers, workspaceCapacity),
-    [activeMembers, workspaceCapacity]
+    () =>
+      computeDynamicOfficeLayout(
+        activeMembers,
+        workspaceCapacity,
+        activeWorkspace.departments_config
+      ),
+    [activeMembers, activeWorkspace.departments_config, workspaceCapacity]
   );
 
   // Main Office Spatial position & teleport
@@ -165,7 +172,8 @@ export function OfficeWorkspace({
     const initActive = initialMembers.filter((m) => m.status === "active");
     const initLayout = computeDynamicOfficeLayout(
       initActive,
-      workspace.max_capacity ?? workspace.max_seats ?? 10
+      workspace.max_capacity ?? workspace.max_seats ?? 6,
+      workspace.departments_config
     );
     return getMemberSpawnPosition(initLayout, initialCurrentMember);
   });
@@ -867,12 +875,20 @@ export function OfficeWorkspace({
     ]
   );
 
-  // Attendance Clock-In / Clock-Out
-  const handleClockOut = useCallback(async () => {
+  // Leave Office (Bottom-Left HUD): records clock_out, unsubscribes Realtime channels,
+  // resets active workspace state and returns to Workspace Hub ("/") WITHOUT calling signOut()!
+  const handleLeaveOffice = useCallback(async () => {
+    if (leaveLockRef.current || isLeavingOffice || isLoggingOut) return;
+    leaveLockRef.current = true;
+    setIsLeavingOffice(true);
     setClockBusy(true);
     try {
       if (activeMeetingRoom) {
-        await closeMeetingRoomIfEmpty(activeMeetingRoom.id);
+        try {
+          await closeMeetingRoomIfEmpty(activeMeetingRoom.id);
+        } catch {
+          // Best-effort empty room cleanup
+        }
         setActiveMeetingRoom(null);
         setMyMeetingSeatIndex(null);
       }
@@ -880,19 +896,46 @@ export function OfficeWorkspace({
       setOwnerCustomModalOpen(false);
       setLeaveMeetingConfirmOpen(false);
       webrtc.cleanupAll();
-      await supabase.from("attendance_logs").insert({
-        workspace_id: workspace.id,
-        member_id: currentMember.id,
-        user_id: currentMember.user_id,
-        action: "clock_out",
-        note: "下班打卡登出空間",
-      });
-      await supabase
-        .from("workspace_members")
-        .update({ is_clocked_in: false, status_note: "在線工作中" })
-        .eq("id", currentMember.id);
-      setStatusNote("在線工作中");
+
+      // Record leave / clock-out attendance for this office
+      try {
+        await supabase.from("attendance_logs").insert({
+          workspace_id: workspace.id,
+          member_id: currentMember.id,
+          user_id: currentMember.user_id,
+          action: "clock_out",
+          note: "離開辦公室並返回選擇大廳",
+        });
+        await supabase
+          .from("workspace_members")
+          .update({ is_clocked_in: false, status_note: "在線工作中" })
+          .eq("id", currentMember.id);
+      } catch {
+        // Proceed leaving even if attendance log fails transiently
+      }
+
+      // Actively tear down all Realtime channels for this workspace (NO signOut!)
+      try {
+        await Promise.race([
+          supabase.removeAllChannels(),
+          new Promise<void>((resolve) => setTimeout(resolve, 700)),
+        ]);
+      } catch {
+        // Ignore channel cleanup errors
+      }
+
       setIsClockedIn(false);
+      setWorkspaceState(null);
+      setCurrentMemberState(null);
+      setAllMembers([]);
+
+      router.refresh();
+      router.replace("/");
+      setTimeout(() => {
+        if (window.location.pathname !== "/") {
+          window.location.assign("/");
+        }
+      }, 900);
     } finally {
       setClockBusy(false);
     }
@@ -901,6 +944,9 @@ export function OfficeWorkspace({
     closeMeetingRoomIfEmpty,
     currentMember.id,
     currentMember.user_id,
+    isLeavingOffice,
+    isLoggingOut,
+    router,
     supabase,
     webrtc,
     workspace.id,
@@ -1016,12 +1062,16 @@ export function OfficeWorkspace({
       webrtc.incomingCall
   );
 
-  // Immediately show clean logout screen once local states are reset to null
-  if (isLoggingOut || !workspaceState || !currentMemberState) {
+  // Immediately show clean transition screen once leaving office or signing out
+  if (isLeavingOffice || isLoggingOut || !workspaceState || !currentMemberState) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-slate-950 text-slate-300">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
-        <p className="text-sm font-medium">正在清除連線並安全登出...</p>
+        <p className="text-sm font-medium">
+          {isLeavingOffice
+            ? "正在記錄離開時間並返回「選擇辦公室大廳」..."
+            : "正在清除連線並安全登出帳號..."}
+        </p>
       </div>
     );
   }
@@ -1229,14 +1279,15 @@ export function OfficeWorkspace({
             type="button"
             disabled={isLoggingOut}
             onClick={() => void handleSignOut()}
-            title="登出帳號"
-            className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 p-2.5 text-slate-400 backdrop-blur-xl transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+            title="登出 Google 帳號並返回登入頁"
+            className="inline-flex items-center gap-1.5 rounded-2xl border border-rose-500/35 bg-slate-900/90 px-3 py-2 text-xs font-semibold text-rose-300 backdrop-blur-xl transition hover:bg-rose-500/20 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isLoggingOut ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <LogOut className="h-4 w-4" />
+              <LogOut className="h-3.5 w-3.5" />
             )}
+            <span className="hidden md:inline">登出帳號</span>
           </button>
         </div>
       </header>
@@ -1409,6 +1460,10 @@ export function OfficeWorkspace({
             posterUrl={workspaceState.poster_url}
             whiteboardText={workspaceState.whiteboard_text}
             welcomeBanner={workspaceState.welcome_banner}
+            bannerText={workspaceState.banner_text}
+            bannerStyle={workspaceState.banner_style}
+            leftScreenUrl={workspaceState.left_screen_url}
+            leftScreenType={workspaceState.left_screen_type}
             floorStyle={workspaceState.floor_style}
             wallColor={workspaceState.wall_color}
             deskTheme={workspaceState.desk_theme}
@@ -1633,17 +1688,19 @@ export function OfficeWorkspace({
       {/* Persistent Bottom HUD Toolbar */}
       {isClockedIn && (
         <HudToolbar
+          workspaceId={workspaceState.id}
           currentMember={currentMember}
           currentZone={currentZone}
           inMeetingRoom={Boolean(activeMeetingRoom)}
           isDnd={isDnd}
           statusNote={statusNote}
+          leavingOffice={isLeavingOffice}
           onUpdateStatus={handleUpdateStatus}
           onTeleport={handleTeleport}
           onOpenMeetingLobby={() => setMeetingLobbyOpen(true)}
           onOpenMyDesk={() => setDeskTargetId(currentMember.id)}
           onOpenWardrobe={() => setWardrobeOpen(true)}
-          onClockOut={() => void handleClockOut()}
+          onLeaveOffice={() => void handleLeaveOffice()}
           onOpenAttendanceHistory={() => setAttendanceModalOpen(true)}
           chatOpen={chatOpen}
           totalUnread={chat.totalUnread}
@@ -1659,6 +1716,7 @@ export function OfficeWorkspace({
           loading={clockBusy}
           loggingOut={isLoggingOut}
           onClockIn={() => void handleClockIn()}
+          onBackToHub={() => void handleLeaveOffice()}
           onOpenHistory={() => setAttendanceModalOpen(true)}
           onSignOut={() => void handleSignOut()}
         />

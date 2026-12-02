@@ -67,6 +67,11 @@ CREATE TABLE IF NOT EXISTS public.workspaces (
   wall_color TEXT NOT NULL DEFAULT 'pure_white' CHECK (wall_color IN ('pure_white', 'warm_cream', 'matte_gray', 'morandi_blue')),
   desk_theme TEXT NOT NULL DEFAULT 'natural_oak' CHECK (desk_theme IN ('minimal_white', 'natural_oak', 'dark_walnut')),
   welcome_banner TEXT NOT NULL DEFAULT '',
+  departments_config JSONB NOT NULL DEFAULT '[{"id": "dept-1", "name": "綜合部", "desk_count": 6}]'::jsonb,
+  banner_text TEXT NOT NULL DEFAULT '',
+  banner_style JSONB NOT NULL DEFAULT '{"font": "sans", "color": "#ffffff", "bgStyle": "dark_gold"}'::jsonb,
+  left_screen_url TEXT,
+  left_screen_type TEXT CHECK (left_screen_type IS NULL OR left_screen_type IN ('image', 'video')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -1552,10 +1557,12 @@ INSERT INTO storage.buckets (id, name, public, file_size_limit)
 VALUES ('desk-files', 'desk-files', FALSE, 52428800)
 ON CONFLICT (id) DO NOTHING;
 
--- workspace-assets: public company posters / logos (owner write, public read)
-INSERT INTO storage.buckets (id, name, public, file_size_limit)
-VALUES ('workspace-assets', 'workspace-assets', TRUE, 20971520)
-ON CONFLICT (id) DO NOTHING;
+-- workspace-assets: public company posters / logos / multimedia videos (owner write, public read)
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('workspace-assets', 'workspace-assets', TRUE, 104857600, ARRAY['image/*', 'video/mp4', 'video/webm'])
+ON CONFLICT (id) DO UPDATE
+  SET file_size_limit = 104857600,
+      allowed_mime_types = ARRAY['image/*', 'video/mp4', 'video/webm'];
 
 -- Safe UUID parser for Storage RLS policies (never throws on non-UUID folder names)
 CREATE OR REPLACE FUNCTION public.try_parse_uuid(p_text TEXT)

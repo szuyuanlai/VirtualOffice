@@ -2,8 +2,10 @@ import * as THREE from "three";
 import type { FloorStyle } from "@/types/database";
 
 /**
- * Generates crisp repeatable procedural CanvasTexture for the selected FloorStyle.
- * Kept separate from pure palette options so non-3D routes (e.g. /admin) do not bundle Three.js.
+ * Generates bright, unmistakable repeatable procedural CanvasTextures for each FloorStyle:
+ * - light_tile: Modern light-gray architectural tile (#e5e9f0) with crisp grout lines
+ * - warm_wood: Warm natural light oak wood planks (#d8b894) with organic wood grain lines
+ * - marble: Luminous white marble (#f3f5f8) with delicate light-gray veining
  */
 export function buildFloorTexture(
   floorStyle: FloorStyle = "light_tile",
@@ -17,76 +19,121 @@ export function buildFloorTexture(
 
   if (ctx) {
     if (floorStyle === "warm_wood") {
-      ctx.fillStyle = "#e3cca8";
+      // Bright warm oak wood base (#d8b894)
+      ctx.fillStyle = "#d8b894";
       ctx.fillRect(0, 0, 512, 512);
 
       const plankH = 64;
-      const shades = ["#e6d1b0", "#dfc59e", "#ead7b9", "#d9bc92"];
+      const shades = ["#dec09d", "#d8b894", "#e3c8a7", "#d1ae87"];
       for (let row = 0; row < 8; row += 1) {
         const y = row * plankH;
         ctx.fillStyle = shades[row % shades.length];
         ctx.fillRect(0, y, 512, plankH);
 
-        ctx.strokeStyle = "rgba(139, 98, 56, 0.14)";
+        // Organic wood grain lines
+        ctx.strokeStyle = "rgba(138, 94, 48, 0.22)";
         ctx.lineWidth = 2;
         for (let g = 0; g < 5; g += 1) {
           ctx.beginPath();
-          const gy = y + 10 + g * 11;
+          const gy = y + 9 + g * 11;
           ctx.moveTo(0, gy);
-          ctx.bezierCurveTo(170, gy + 4, 340, gy - 4, 512, gy);
+          ctx.bezierCurveTo(170, gy + 5, 340, gy - 5, 512, gy);
           ctx.stroke();
         }
 
-        ctx.fillStyle = "rgba(110, 77, 42, 0.24)";
+        // Subtle lighter highlight grain
+        ctx.strokeStyle = "rgba(255, 245, 230, 0.25)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, y + 24);
+        ctx.bezierCurveTo(180, y + 20, 350, y + 28, 512, y + 24);
+        ctx.stroke();
+
+        // Plank seams
+        ctx.fillStyle = "rgba(116, 78, 39, 0.32)";
         ctx.fillRect(0, y + plankH - 2, 512, 2);
 
         const jointX = (row * 192 + 96) % 512;
-        ctx.fillRect(jointX, y, 2, plankH);
+        ctx.fillRect(jointX, y, 2.5, plankH);
       }
     } else if (floorStyle === "marble") {
-      ctx.fillStyle = "#f4f6f8";
+      // Luminous bright white marble base (#f3f5f8)
+      ctx.fillStyle = "#f3f5f8";
       ctx.fillRect(0, 0, 512, 512);
 
-      const grad = ctx.createRadialGradient(180, 160, 20, 220, 220, 320);
-      grad.addColorStop(0, "rgba(203, 213, 225, 0.35)");
-      grad.addColorStop(1, "rgba(248, 250, 252, 0)");
-      ctx.fillStyle = grad;
+      // Soft cloudy mineral patches
+      const grad1 = ctx.createRadialGradient(160, 150, 20, 200, 200, 280);
+      grad1.addColorStop(0, "rgba(203, 213, 225, 0.42)");
+      grad1.addColorStop(1, "rgba(243, 245, 248, 0)");
+      ctx.fillStyle = grad1;
       ctx.fillRect(0, 0, 512, 512);
 
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.38)";
-      ctx.lineWidth = 3;
-      const veins = [
-        [0, 110, 140, 180, 310, 130, 512, 240],
-        [40, 480, 180, 340, 340, 390, 500, 260],
-        [0, 320, 120, 280, 250, 410, 410, 512],
+      const grad2 = ctx.createRadialGradient(390, 380, 15, 380, 360, 220);
+      grad2.addColorStop(0, "rgba(186, 199, 216, 0.35)");
+      grad2.addColorStop(1, "rgba(243, 245, 248, 0)");
+      ctx.fillStyle = grad2;
+      ctx.fillRect(0, 0, 512, 512);
+
+      // Delicate light-gray marble veins (primary + secondary)
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.52)";
+      ctx.lineWidth = 3.2;
+      const primaryVeins = [
+        [0, 95, 130, 165, 295, 118, 512, 225],
+        [30, 480, 175, 330, 340, 385, 512, 255],
+        [0, 310, 115, 270, 245, 405, 420, 512],
       ];
-      veins.forEach(([x0, y0, x1, y1, x2, y2, x3, y3]) => {
+      primaryVeins.forEach(([x0, y0, x1, y1, x2, y2, x3, y3]) => {
         ctx.beginPath();
         ctx.moveTo(x0, y0);
         ctx.bezierCurveTo(x1, y1, x2, y2, x3, y3);
         ctx.stroke();
       });
 
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(1, 1, 254, 254);
-      ctx.strokeRect(257, 1, 254, 254);
-      ctx.strokeRect(1, 257, 254, 254);
-      ctx.strokeRect(257, 257, 254, 254);
-    } else {
-      ctx.fillStyle = "#eef2f7";
-      ctx.fillRect(0, 0, 512, 512);
+      ctx.strokeStyle = "rgba(176, 189, 206, 0.42)";
+      ctx.lineWidth = 1.6;
+      const fineVeins = [
+        [85, 0, 145, 95, 220, 65, 340, 180],
+        [240, 210, 310, 260, 390, 230, 512, 340],
+      ];
+      fineVeins.forEach(([x0, y0, x1, y1, x2, y2, x3, y3]) => {
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.bezierCurveTo(x1, y1, x2, y2, x3, y3);
+        ctx.stroke();
+      });
 
-      ctx.fillStyle = "#e7edf5";
-      ctx.fillRect(0, 0, 256, 256);
-      ctx.fillRect(256, 256, 256, 256);
-
-      ctx.strokeStyle = "#d5dee9";
-      ctx.lineWidth = 3;
+      // Refined large-format marble slab grout
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
+      ctx.lineWidth = 2.5;
       ctx.strokeRect(1.5, 1.5, 253, 253);
       ctx.strokeRect(257.5, 1.5, 253, 253);
       ctx.strokeRect(1.5, 257.5, 253, 253);
       ctx.strokeRect(257.5, 257.5, 253, 253);
+    } else {
+      // Modern bright light-gray tile (#e5e9f0) with crisp grout lines
+      ctx.fillStyle = "#e5e9f0";
+      ctx.fillRect(0, 0, 512, 512);
+
+      // Subtle checkerboard sheen variation for architectural depth
+      ctx.fillStyle = "#edf1f7";
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.fillRect(256, 256, 256, 256);
+
+      // Crisp tile grout lines
+      ctx.strokeStyle = "#c2cddb";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, 252, 252);
+      ctx.strokeRect(258, 2, 252, 252);
+      ctx.strokeRect(2, 258, 252, 252);
+      ctx.strokeRect(258, 258, 252, 252);
+
+      // Subtle inner bevel highlight
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(6, 6, 244, 244);
+      ctx.strokeRect(262, 6, 244, 244);
+      ctx.strokeRect(6, 262, 244, 244);
+      ctx.strokeRect(262, 262, 244, 244);
     }
   }
 
@@ -95,7 +142,22 @@ export function buildFloorTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(Math.max(2, repeatX), Math.max(2, repeatY));
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
+}
+
+export function getFloorFallbackColor(floorStyle: FloorStyle = "light_tile"): string {
+  switch (floorStyle) {
+    case "warm_wood":
+      return "#d8b894";
+    case "marble":
+      return "#f3f5f8";
+    case "light_tile":
+    default:
+      return "#e5e9f0";
+  }
 }

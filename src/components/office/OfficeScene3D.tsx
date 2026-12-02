@@ -10,13 +10,21 @@ import {
   type DynamicDeskPlacement,
   type DynamicOfficeLayout,
   type WallDoorAnchor,
+  type WestWallScreenAnchor,
 } from "@/lib/office-layout";
-import { getDeskPalette, getWallPalette } from "@/lib/office-theme";
-import { buildFloorTexture } from "@/lib/office-theme-3d";
+import {
+  BANNER_FONT_OPTIONS,
+  getDeskPalette,
+  getWallPalette,
+  normalizeBannerStyle,
+} from "@/lib/office-theme";
 import { AvatarMesh3D } from "./AvatarMesh3D";
+import { CustomFloorMesh, StudioEnvironment } from "./StudioEnvironment";
 import type {
+  BannerStyle,
   DeskTheme,
   FloorStyle,
+  LeftScreenType,
   PresenceUserState,
   WallColor,
   WorkspaceMember,
@@ -28,6 +36,10 @@ export interface OfficeScene3DProps {
   posterUrl?: string | null;
   whiteboardText?: string;
   welcomeBanner?: string;
+  bannerText?: string;
+  bannerStyle?: BannerStyle;
+  leftScreenUrl?: string | null;
+  leftScreenType?: LeftScreenType;
   floorStyle?: FloorStyle;
   wallColor?: WallColor;
   deskTheme?: DeskTheme;
@@ -190,34 +202,164 @@ function buildWhiteboardTexture(whiteboardText: string): THREE.CanvasTexture {
 }
 
 /**
- * Sleek lobby welcome banner marquee texture mounted high above poster & whiteboard.
+ * High-resolution customizable North-Wall Top Company Signboard CanvasTexture.
+ * Supports 4 font families (sans / serif / mono / rounded), custom color, and 4 signboard plaque styles.
  */
-function buildWelcomeBannerTexture(text: string): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 1280;
-  canvas.height = 120;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    const grad = ctx.createLinearGradient(0, 0, 1280, 0);
-    grad.addColorStop(0, "#0f172a");
-    grad.addColorStop(0.5, "#1e293b");
-    grad.addColorStop(1, "#0f172a");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 1280, 120);
+function buildCompanySignboardTexture(
+  titleText: string,
+  subtitleText: string,
+  rawStyle?: Partial<BannerStyle> | null
+): THREE.CanvasTexture {
+  const style = normalizeBannerStyle(rawStyle);
+  const fontSpec =
+    BANNER_FONT_OPTIONS.find((f) => f.id === style.font) ??
+    BANNER_FONT_OPTIONS[0];
 
-    ctx.fillStyle = "#6366f1";
-    ctx.fillRect(0, 0, 1280, 6);
-    ctx.fillRect(0, 114, 1280, 6);
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600;
+  canvas.height = 240;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    ctx.clearRect(0, 0, 1600, 240);
+
+    if (style.bgStyle === "dark_gold") {
+      const grad = ctx.createLinearGradient(0, 0, 1600, 240);
+      grad.addColorStop(0, "#111827");
+      grad.addColorStop(0.5, "#1f2937");
+      grad.addColorStop(1, "#0f172a");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 1600, 240);
+
+      // Brushed gold frame border
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 10;
+      ctx.strokeRect(12, 12, 1576, 216);
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.45)";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(28, 28, 1544, 184);
+    } else if (style.bgStyle === "minimal_white") {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, 1600, 240);
+
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 8;
+      ctx.strokeRect(10, 10, 1580, 220);
+
+      // Subtle indigo accent line on bottom
+      ctx.fillStyle = "#6366f1";
+      ctx.fillRect(580, 214, 440, 8);
+    } else if (style.bgStyle === "neon_glow") {
+      const grad = ctx.createLinearGradient(0, 0, 1600, 240);
+      grad.addColorStop(0, "#090d1f");
+      grad.addColorStop(0.5, "#131036");
+      grad.addColorStop(1, "#091826");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 1600, 240);
+
+      ctx.save();
+      ctx.shadowColor = style.color;
+      ctx.shadowBlur = 26;
+      ctx.strokeStyle = style.color;
+      ctx.lineWidth = 7;
+      ctx.strokeRect(20, 20, 1560, 200);
+      ctx.restore();
+    }
+    // For "none_3d", background remains fully transparent so 3D shadowed letters float directly on wall!
+
+    const displayTitle = (titleText.trim() || "VirtualOffice").slice(0, 28);
+    const displaySub = subtitleText.trim().slice(0, 42);
+    const hasSub = displaySub.length > 0 && displaySub !== displayTitle;
 
     ctx.textAlign = "center";
-    ctx.fillStyle = "#f8fafc";
-    ctx.font =
-      'bold 44px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
-    ctx.fillText(text.slice(0, 34), 640, 76);
+    ctx.textBaseline = "middle";
+
+    const titleSize = displayTitle.length > 16 ? 74 : 92;
+    ctx.font = `bold ${titleSize}px ${fontSpec.canvasFontFamily}`;
+
+    const centerY = hasSub ? 104 : 122;
+
+    if (style.bgStyle === "neon_glow") {
+      ctx.save();
+      ctx.shadowColor = style.color;
+      ctx.shadowBlur = 32;
+      ctx.fillStyle = style.color;
+      ctx.fillText(displayTitle, 800, centerY);
+      ctx.shadowBlur = 12;
+      ctx.fillText(displayTitle, 800, centerY);
+      ctx.restore();
+    } else if (style.bgStyle === "none_3d") {
+      // Crisp 3D embossed drop-shadow on transparent plane
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.35)";
+      ctx.fillText(displayTitle, 806, centerY + 7);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.22)";
+      ctx.fillText(displayTitle, 803, centerY + 4);
+      ctx.fillStyle = style.color;
+      ctx.fillText(displayTitle, 800, centerY);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = style.color;
+      ctx.fillText(displayTitle, 800, centerY);
+    }
+
+    if (hasSub) {
+      ctx.font = `600 32px ${fontSpec.canvasFontFamily}`;
+      ctx.fillStyle =
+        style.bgStyle === "minimal_white" || style.bgStyle === "none_3d"
+          ? "#475569"
+          : "#cbd5e1";
+      ctx.fillText(displaySub, 800, 184);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildLeftScreenStandbyTexture(
+  workspaceName: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1280;
+  canvas.height = 720;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 1280, 720);
+    grad.addColorStop(0, "#0f172a");
+    grad.addColorStop(0.55, "#1e1b4b");
+    grad.addColorStop(1, "#0f2942");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1280, 720);
+
+    ctx.strokeStyle = "rgba(99, 102, 241, 0.4)";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(36, 36, 1208, 648);
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#38bdf8";
+    ctx.font = 'bold 28px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.fillText("MULTIMEDIA FEATURE SCREEN · 16:9", 640, 245);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = 'bold 64px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.fillText(`${workspaceName.slice(0, 14)} 形象展示大布幕`, 640, 345);
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = '26px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.fillText(
+      "老闆可於「裝潢與牆面管理」上傳圖片或 MP4 / WebM 宣傳影片",
+      640,
+      435
+    );
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  tex.needsUpdate = true;
   return tex;
 }
 
@@ -316,40 +458,256 @@ function buildSignPlaqueTexture(
   return tex;
 }
 
-function WelcomeBannerSign3D({
+function CompanyBannerSign3D({
   x,
   z,
-  text,
+  titleText,
+  subtitleText,
+  bannerStyle,
 }: {
   x: number;
   z: number;
-  text: string;
+  titleText: string;
+  subtitleText: string;
+  bannerStyle?: BannerStyle;
 }) {
+  const normalized = useMemo(
+    () => normalizeBannerStyle(bannerStyle),
+    [bannerStyle]
+  );
   const [texture, setTexture] = useState<THREE.CanvasTexture | null>(null);
-  const trimmed = text.trim();
 
   useEffect(() => {
-    if (!trimmed) {
-      setTexture(null);
-      return;
-    }
-    const tex = buildWelcomeBannerTexture(trimmed);
+    const tex = buildCompanySignboardTexture(
+      titleText,
+      subtitleText,
+      normalized
+    );
     setTexture(tex);
-    return () => tex.dispose();
-  }, [trimmed]);
+    return () => {
+      tex.dispose();
+    };
+  }, [normalized, subtitleText, titleText]);
 
-  if (!trimmed || !texture) return null;
+  if (!texture) return null;
+
+  const isTransparent = normalized.bgStyle === "none_3d";
 
   return (
-    <group position={[x, 4.18, z + 0.19]}>
-      <mesh castShadow>
-        <boxGeometry args={[11.6, 0.72, 0.1]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.35} />
+    <group position={[x, 4.55, z + 0.2]}>
+      {/* Backing 3D plaque box for framed styles */}
+      {!isTransparent && (
+        <mesh castShadow>
+          <boxGeometry args={[11.8, 1.38, 0.14]} />
+          <meshStandardMaterial
+            color={
+              normalized.bgStyle === "minimal_white"
+                ? "#e2e8f0"
+                : normalized.bgStyle === "neon_glow"
+                ? "#090d1f"
+                : "#1c1917"
+            }
+            roughness={0.35}
+            metalness={normalized.bgStyle === "dark_gold" ? 0.55 : 0.2}
+          />
+        </mesh>
+      )}
+      <mesh position={[0, 0, isTransparent ? 0.04 : 0.08]}>
+        <planeGeometry args={[11.6, 1.28]} />
+        <meshBasicMaterial
+          key={`banner-${texture.uuid}`}
+          map={texture}
+          transparent={isTransparent}
+          toneMapped={false}
+        />
       </mesh>
-      <mesh position={[0, 0, 0.056]}>
-        <planeGeometry args={[11.4, 0.64]} />
-        <meshBasicMaterial map={texture} toneMapped={false} />
+    </group>
+  );
+}
+
+/**
+ * West-Wall Large 16:9 Multimedia Screen (supports full-bleed Image or looping Video with click-to-unmute).
+ */
+function LeftMultimediaScreen3D({
+  anchor,
+  workspaceName,
+  mediaUrl,
+  mediaType,
+  hideHtmlOverlays,
+}: {
+  anchor: WestWallScreenAnchor;
+  workspaceName: string;
+  mediaUrl?: string | null;
+  mediaType?: LeftScreenType;
+  hideHtmlOverlays: boolean;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
+  const [audioTip, setAudioTip] = useState<string | null>(null);
+  const [activeTex, setActiveTex] = useState<THREE.Texture | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const tipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    let currentTex: THREE.Texture | null = null;
+    let videoEl: HTMLVideoElement | null = null;
+
+    const applyStandby = () => {
+      if (disposed) return;
+      const standby = buildLeftScreenStandbyTexture(workspaceName);
+      currentTex = standby;
+      setActiveTex(standby);
+    };
+
+    const trimmedUrl = mediaUrl?.trim();
+
+    if (trimmedUrl && mediaType === "video") {
+      videoEl = document.createElement("video");
+      videoEl.src = trimmedUrl;
+      videoEl.crossOrigin = "anonymous";
+      videoEl.loop = true;
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+      videoEl.autoplay = true;
+      videoElRef.current = videoEl;
+      setIsMuted(true);
+
+      const vTex = new THREE.VideoTexture(videoEl);
+      vTex.colorSpace = THREE.SRGBColorSpace;
+      vTex.minFilter = THREE.LinearFilter;
+      vTex.magFilter = THREE.LinearFilter;
+      vTex.needsUpdate = true;
+      currentTex = vTex;
+      setActiveTex(vTex);
+
+      void videoEl.play().catch(() => {
+        // Browser autoplay guard until first interaction
+      });
+    } else if (trimmedUrl && mediaType === "image") {
+      videoElRef.current = null;
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (disposed) return;
+        const tex = new THREE.Texture(img);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 8;
+        tex.needsUpdate = true;
+        currentTex = tex;
+        setActiveTex(tex);
+      };
+      img.onerror = () => applyStandby();
+      img.src = trimmedUrl;
+    } else {
+      videoElRef.current = null;
+      applyStandby();
+    }
+
+    return () => {
+      disposed = true;
+      if (tipTimerRef.current) {
+        clearTimeout(tipTimerRef.current);
+      }
+      if (videoEl) {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.load();
+      }
+      if (videoElRef.current === videoEl) {
+        videoElRef.current = null;
+      }
+      currentTex?.dispose();
+    };
+  }, [mediaType, mediaUrl, workspaceName]);
+
+  const isVideoActive = Boolean(mediaUrl?.trim() && mediaType === "video");
+
+  function handleClickScreen(e: ThreeEvent<MouseEvent>) {
+    e.stopPropagation();
+    if (!isVideoActive || !videoElRef.current) return;
+    const vid = videoElRef.current;
+    const nextMuted = !vid.muted;
+    vid.muted = nextMuted;
+    setIsMuted(nextMuted);
+    void vid.play().catch(() => {});
+
+    const msg = nextMuted ? "🔇 影片已靜音" : "🔊 影片聲音已開啟";
+    setAudioTip(msg);
+    if (tipTimerRef.current) clearTimeout(tipTimerRef.current);
+    tipTimerRef.current = setTimeout(() => {
+      setAudioTip((prev) => (prev === msg ? null : prev));
+    }, 2200);
+  }
+
+  return (
+    <group
+      position={[anchor.x, anchor.y, anchor.z]}
+      rotation={[0, Math.PI / 2, 0]}
+    >
+      {/* Sleek Cinema Bezel Frame */}
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={[anchor.width + 0.34, anchor.height + 0.34, 0.16]} />
+        <meshStandardMaterial
+          color="#0f172a"
+          roughness={0.35}
+          metalness={0.5}
+        />
       </mesh>
+      {/* Subtle Ambient Accent Trim Strip */}
+      <mesh position={[0, -(anchor.height / 2 + 0.2), 0.04]}>
+        <boxGeometry args={[anchor.width * 0.65, 0.05, 0.08]} />
+        <meshStandardMaterial
+          color={isVideoActive ? "#38bdf8" : "#6366f1"}
+          emissive={isVideoActive ? "#0284c7" : "#4f46e5"}
+          emissiveIntensity={0.6}
+        />
+      </mesh>
+
+      {/* Full-Bleed 16:9 Screen Surface */}
+      <mesh
+        position={[0, 0, 0.095]}
+        onPointerOver={(e) => {
+          if (!isVideoActive) return;
+          e.stopPropagation();
+          setHovered(true);
+          document.body.style.cursor = "pointer";
+        }}
+        onPointerOut={() => {
+          setHovered(false);
+          document.body.style.cursor = "auto";
+        }}
+        onClick={handleClickScreen}
+      >
+        <planeGeometry args={[anchor.width, anchor.height]} />
+        {activeTex ? (
+          <meshBasicMaterial
+            key={`left-screen-${activeTex.uuid}`}
+            map={activeTex}
+            toneMapped={false}
+          />
+        ) : (
+          <meshStandardMaterial color="#0f172a" />
+        )}
+      </mesh>
+
+      {/* Mute / Sound Indicator Tooltip on Hover or Click (strictly low zIndexRange) */}
+      {isVideoActive && (hovered || audioTip) && !hideHtmlOverlays && (
+        <Html
+          position={[0, -(anchor.height / 2) + 0.45, 0.2]}
+          center
+          distanceFactor={16}
+          zIndexRange={[10, 0]}
+          style={{ pointerEvents: "none" }}
+        >
+          <div className="rounded-full border border-cyan-400/50 bg-slate-950/90 px-3 py-1 text-[11px] font-semibold whitespace-nowrap text-cyan-200 shadow-lg">
+            {audioTip ||
+              (isMuted
+                ? "🔇 影片靜音中 · 點擊布幕開啟聲音"
+                : "🔊 影片有聲播放中 · 點擊布幕靜音")}
+          </div>
+        </Html>
+      )}
     </group>
   );
 }
@@ -805,13 +1163,13 @@ function DepartmentZoneBand3D({ band }: { band: DepartmentBand }) {
   useEffect(() => {
     const tex = buildSignPlaqueTexture(
       band.name,
-      "DEPARTMENT ZONE",
+      `${band.deskCount} 席部門專區`,
       "#1e293b",
       "#6366f1"
     );
     setPlaqueTex(tex);
     return () => tex.dispose();
-  }, [band.name]);
+  }, [band.deskCount, band.name]);
 
   const width = band.maxX - band.minX;
   const depth = band.maxZ - band.minZ;
@@ -875,25 +1233,23 @@ function OwnerOfficeDoor3D({
     return () => tex.dispose();
   }, [isOwner]);
 
+  const handleDoorPointerOver = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(true);
+    document.body.style.cursor = "pointer";
+  };
+  const handleDoorPointerOut = () => {
+    setHovered(false);
+    document.body.style.cursor = "auto";
+  };
+  const handleDoorClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    onClickDoor();
+  };
+
   return (
-    <group
-      position={door.pos}
-      rotation={[0, door.rotationY, 0]}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHovered(true);
-        document.body.style.cursor = "pointer";
-      }}
-      onPointerOut={() => {
-        setHovered(false);
-        document.body.style.cursor = "auto";
-      }}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClickDoor();
-      }}
-    >
-      {/* Executive Gold-Tinted Welcome Mat */}
+    <group position={door.pos} rotation={[0, door.rotationY, 0]}>
+      {/* Executive Gold-Tinted Welcome Mat (non-clickable — walking onto mat triggers entry) */}
       <mesh position={[0, 0.025, 0.85]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[2.6, 1.3]} />
         <meshStandardMaterial
@@ -903,67 +1259,73 @@ function OwnerOfficeDoor3D({
         />
       </mesh>
 
-      {/* Architectural Dark Walnut Frame */}
-      <mesh position={[-1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
-      </mesh>
-      <mesh position={[1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
-      </mesh>
-      <mesh position={[0, 2.8, 0]} castShadow>
-        <boxGeometry args={[2.68, 0.18, 0.26]} />
-        <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
-      </mesh>
+      {/* Architectural Dark Walnut Frame & Twin Door Leaves (strictly isolated click target) */}
+      <group
+        onPointerOver={handleDoorPointerOver}
+        onPointerOut={handleDoorPointerOut}
+        onClick={handleDoorClick}
+      >
+        <mesh position={[-1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
+        </mesh>
+        <mesh position={[1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
+        </mesh>
+        <mesh position={[0, 2.8, 0]} castShadow>
+          <boxGeometry args={[2.68, 0.18, 0.26]} />
+          <meshStandardMaterial color="#292524" metalness={0.3} roughness={0.4} />
+        </mesh>
 
-      {/* Twin Executive Walnut Door Leaves */}
-      <mesh position={[-0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#573b26" : "#442c1c"}
-          roughness={0.38}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#573b26" : "#442c1c"}
-          roughness={0.38}
-        />
-      </mesh>
+        {/* Twin Executive Walnut Door Leaves */}
+        <mesh position={[-0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#573b26" : "#442c1c"}
+            roughness={0.38}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#573b26" : "#442c1c"}
+            roughness={0.38}
+          />
+        </mesh>
 
-      {/* Frosted Champagne-Gold Glass Panes */}
-      <mesh position={[-0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.76, 1.6]} />
-        <meshStandardMaterial
-          color="#fde68a"
-          emissive="#d97706"
-          emissiveIntensity={hovered ? 0.38 : 0.18}
-          transparent
-          opacity={0.72}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.76, 1.6]} />
-        <meshStandardMaterial
-          color="#fde68a"
-          emissive="#d97706"
-          emissiveIntensity={hovered ? 0.38 : 0.18}
-          transparent
-          opacity={0.72}
-        />
-      </mesh>
+        {/* Frosted Champagne-Gold Glass Panes */}
+        <mesh position={[-0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.76, 1.6]} />
+          <meshStandardMaterial
+            color="#fde68a"
+            emissive="#d97706"
+            emissiveIntensity={hovered ? 0.38 : 0.18}
+            transparent
+            opacity={0.72}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.76, 1.6]} />
+          <meshStandardMaterial
+            color="#fde68a"
+            emissive="#d97706"
+            emissiveIntensity={hovered ? 0.38 : 0.18}
+            transparent
+            opacity={0.72}
+          />
+        </mesh>
 
-      {/* Brushed Gold Handles */}
-      <mesh position={[-0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.048, 0.48, 0.06]} />
-        <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
-      </mesh>
-      <mesh position={[0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.048, 0.48, 0.06]} />
-        <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
-      </mesh>
+        {/* Brushed Gold Handles */}
+        <mesh position={[-0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.048, 0.48, 0.06]} />
+          <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
+        </mesh>
+        <mesh position={[0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.048, 0.48, 0.06]} />
+          <meshStandardMaterial color="#fbbf24" metalness={0.9} roughness={0.18} />
+        </mesh>
+      </group>
 
       {/* Overhead Door Signboard */}
       <mesh position={[0, 3.25, 0.06]} castShadow>
@@ -1026,25 +1388,23 @@ function MeetingRoomDoor3D({
     return () => tex.dispose();
   }, [activeMeetingCount]);
 
+  const handleDoorPointerOver = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(true);
+    document.body.style.cursor = "pointer";
+  };
+  const handleDoorPointerOut = () => {
+    setHovered(false);
+    document.body.style.cursor = "auto";
+  };
+  const handleDoorClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    onClickDoor();
+  };
+
   return (
-    <group
-      position={door.pos}
-      rotation={[0, door.rotationY, 0]}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHovered(true);
-        document.body.style.cursor = "pointer";
-      }}
-      onPointerOut={() => {
-        setHovered(false);
-        document.body.style.cursor = "auto";
-      }}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClickDoor();
-      }}
-    >
-      {/* Welcome Floor Mat */}
+    <group position={door.pos} rotation={[0, door.rotationY, 0]}>
+      {/* Welcome Floor Mat (non-clickable — walking onto mat triggers lobby modal) */}
       <mesh position={[0, 0.025, 0.85]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[2.6, 1.3]} />
         <meshStandardMaterial
@@ -1054,67 +1414,73 @@ function MeetingRoomDoor3D({
         />
       </mesh>
 
-      {/* Architectural Door Frame */}
-      <mesh position={[-1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
-      </mesh>
-      <mesh position={[1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
-      </mesh>
-      <mesh position={[0, 2.8, 0]} castShadow>
-        <boxGeometry args={[2.68, 0.18, 0.26]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
-      </mesh>
+      {/* Architectural Door Frame & Twin Door Leaves (strictly isolated click target) */}
+      <group
+        onPointerOver={handleDoorPointerOver}
+        onPointerOut={handleDoorPointerOut}
+        onClick={handleDoorClick}
+      >
+        <mesh position={[-1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+        </mesh>
+        <mesh position={[1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+        </mesh>
+        <mesh position={[0, 2.8, 0]} castShadow>
+          <boxGeometry args={[2.68, 0.18, 0.26]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+        </mesh>
 
-      {/* Twin Door Leaves */}
-      <mesh position={[-0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#334155" : "#1e293b"}
-          roughness={0.4}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#334155" : "#1e293b"}
-          roughness={0.4}
-        />
-      </mesh>
+        {/* Twin Door Leaves */}
+        <mesh position={[-0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#334155" : "#1e293b"}
+            roughness={0.4}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#334155" : "#1e293b"}
+            roughness={0.4}
+          />
+        </mesh>
 
-      {/* Frosted Sky-Blue Glass Panes */}
-      <mesh position={[-0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.78, 1.65]} />
-        <meshStandardMaterial
-          color="#7dd3fc"
-          emissive="#0284c7"
-          emissiveIntensity={activeMeetingCount > 0 ? 0.35 : 0.16}
-          transparent
-          opacity={0.75}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.78, 1.65]} />
-        <meshStandardMaterial
-          color="#7dd3fc"
-          emissive="#0284c7"
-          emissiveIntensity={activeMeetingCount > 0 ? 0.35 : 0.16}
-          transparent
-          opacity={0.75}
-        />
-      </mesh>
+        {/* Frosted Sky-Blue Glass Panes */}
+        <mesh position={[-0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.78, 1.65]} />
+          <meshStandardMaterial
+            color="#7dd3fc"
+            emissive="#0284c7"
+            emissiveIntensity={activeMeetingCount > 0 ? 0.35 : 0.16}
+            transparent
+            opacity={0.75}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.78, 1.65]} />
+          <meshStandardMaterial
+            color="#7dd3fc"
+            emissive="#0284c7"
+            emissiveIntensity={activeMeetingCount > 0 ? 0.35 : 0.16}
+            transparent
+            opacity={0.75}
+          />
+        </mesh>
 
-      {/* Stainless Steel Handles */}
-      <mesh position={[-0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.045, 0.45, 0.06]} />
-        <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
-      </mesh>
-      <mesh position={[0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.045, 0.45, 0.06]} />
-        <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
-      </mesh>
+        {/* Stainless Steel Handles */}
+        <mesh position={[-0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.045, 0.45, 0.06]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
+        </mesh>
+        <mesh position={[0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.045, 0.45, 0.06]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
+        </mesh>
+      </group>
 
       {/* Glowing Overhead Door Signboard */}
       <mesh position={[0, 3.25, 0.06]} castShadow>
@@ -1153,6 +1519,10 @@ function OfficeWorld({
   posterUrl,
   whiteboardText,
   welcomeBanner = "",
+  bannerText,
+  bannerStyle,
+  leftScreenUrl,
+  leftScreenType,
   floorStyle = "light_tile",
   wallColor = "pure_white",
   deskTheme = "natural_oak",
@@ -1179,23 +1549,23 @@ function OfficeWorld({
   const ownerDoorArmedRef = useRef(true);
 
   const wallPalette = useMemo(() => getWallPalette(wallColor), [wallColor]);
-  const [floorTex, setFloorTex] = useState<THREE.CanvasTexture | null>(null);
-
-  useEffect(() => {
-    const tex = buildFloorTexture(
-      floorStyle,
-      Math.max(8, Math.round(layout.floor.width / 2.2)),
-      Math.max(8, Math.round(layout.floor.depth / 2.2))
-    );
-    setFloorTex(tex);
-    return () => tex.dispose();
-  }, [floorStyle, layout.floor.depth, layout.floor.width]);
 
   useEffect(() => {
     myPosRef.current = myPosition;
     targetPosRef.current = null;
     setClickMarker(null);
     lastBroadcastPosRef.current = myPosition;
+    // Arm proximity triggers ONLY if avatar starts safely clear of each door mat (> 2.0 units)
+    ownerDoorArmedRef.current =
+      Math.hypot(
+        myPosition[0] - layout.ownerDoor.triggerPos[0],
+        myPosition[1] - layout.ownerDoor.triggerPos[1]
+      ) > 2.0;
+    meetingDoorArmedRef.current =
+      Math.hypot(
+        myPosition[0] - layout.meetingDoor.triggerPos[0],
+        myPosition[1] - layout.meetingDoor.triggerPos[1]
+      ) > 2.0;
   }, [teleportSeq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -1283,11 +1653,11 @@ function OfficeWorld({
         onMovePosition([x, z]);
       }
 
-      // Check proximity to North-Left Owner Office Door (with hysteresis)
+      // Check proximity strictly on the North-Left Owner Office Door mat (tight 1.05 radius + hysteresis)
       const [oxDoor, ozDoor] = layout.ownerDoor.triggerPos;
       const distToOwnerDoor = Math.hypot(x - oxDoor, z - ozDoor);
       if (
-        distToOwnerDoor < 1.8 &&
+        distToOwnerDoor < 1.05 &&
         ownerDoorArmedRef.current &&
         !hideHtmlOverlays
       ) {
@@ -1295,15 +1665,15 @@ function OfficeWorld({
         targetPosRef.current = null;
         setClickMarker(null);
         onTriggerOwnerDoor();
-      } else if (distToOwnerDoor > 2.75) {
+      } else if (distToOwnerDoor > 2.1) {
         ownerDoorArmedRef.current = true;
       }
 
-      // Check proximity to North-Right Meeting Room Door (with hysteresis)
+      // Check proximity strictly on the North-Right Meeting Room Door mat (tight 1.05 radius + hysteresis)
       const [mxDoor, mzDoor] = layout.meetingDoor.triggerPos;
       const distToMeetingDoor = Math.hypot(x - mxDoor, z - mzDoor);
       if (
-        distToMeetingDoor < 1.8 &&
+        distToMeetingDoor < 1.05 &&
         meetingDoorArmedRef.current &&
         !hideHtmlOverlays
       ) {
@@ -1311,7 +1681,7 @@ function OfficeWorld({
         targetPosRef.current = null;
         setClickMarker(null);
         onTriggerMeetingDoor();
-      } else if (distToMeetingDoor > 2.75) {
+      } else if (distToMeetingDoor > 2.1) {
         meetingDoorArmedRef.current = true;
       }
     }
@@ -1353,8 +1723,9 @@ function OfficeWorld({
   return (
     <>
       <color attach="background" args={[wallPalette.bgHex]} />
+      <StudioEnvironment />
       <hemisphereLight args={["#ffffff", "#dbe3ee", 0.95]} />
-      <ambientLight intensity={0.42} />
+      <ambientLight intensity={0.45} />
       <directionalLight
         position={[floor.centerX + 14, 24, floor.centerZ + 16]}
         intensity={1.1}
@@ -1373,46 +1744,51 @@ function OfficeWorld({
       />
 
       {/* Dynamic Architectural Floor with Customizable Material (Tile / Wood / Marble) */}
-      <mesh
-        rotation={[-Math.PI / 2, 0, 0]}
+      <CustomFloorMesh
+        floorStyle={floorStyle}
+        width={floor.width}
+        depth={floor.depth}
         position={[floor.centerX, 0, floor.centerZ]}
-        receiveShadow
         onClick={handleFloorClick}
-      >
-        <planeGeometry args={[floor.width, floor.depth]} />
-        {floorTex ? (
-          <meshStandardMaterial map={floorTex} roughness={0.84} />
-        ) : (
-          <meshStandardMaterial color="#eef2f7" roughness={0.88} />
-        )}
-      </mesh>
+      />
 
       {/* Dynamic Perimeter Walls colored by customizable wall_color */}
-      {/* North Feature Wall (hosts all 4 aligned elements + optional Welcome Banner) */}
-      <mesh position={[floor.centerX, 2.38, floor.minZ - 0.14]} receiveShadow>
-        <boxGeometry args={[floor.width + 0.56, 4.76, 0.28]} />
+      {/* Tall North Feature Wall (hosts Top Company Signboard + 4 aligned elements cleanly without overlap) */}
+      <mesh position={[floor.centerX, 2.78, floor.minZ - 0.14]} receiveShadow>
+        <boxGeometry args={[floor.width + 0.56, 5.56, 0.28]} />
         <meshStandardMaterial color={wallPalette.mainHex} roughness={0.85} />
       </mesh>
       <mesh position={[floor.centerX, 0.14, floor.minZ + 0.02]}>
         <boxGeometry args={[floor.width, 0.28, 0.06]} />
         <meshStandardMaterial color={wallPalette.trimHex} roughness={0.6} />
       </mesh>
-      {/* West Wall */}
-      <mesh position={[floor.minX - 0.14, 0.95, floor.centerZ]} receiveShadow>
-        <boxGeometry args={[0.28, 1.9, floor.depth]} />
+      {/* Tall West (Left) Wall hosting the 16:9 Large Multimedia Screen */}
+      <mesh position={[floor.minX - 0.14, 2.78, floor.centerZ]} receiveShadow>
+        <boxGeometry args={[0.28, 5.56, floor.depth + 0.28]} />
         <meshStandardMaterial color={wallPalette.sideHex} roughness={0.85} />
       </mesh>
       {/* East Wall */}
-      <mesh position={[floor.maxX + 0.14, 0.95, floor.centerZ]} receiveShadow>
-        <boxGeometry args={[0.28, 1.9, floor.depth]} />
+      <mesh position={[floor.maxX + 0.14, 1.05, floor.centerZ]} receiveShadow>
+        <boxGeometry args={[0.28, 2.1, floor.depth]} />
         <meshStandardMaterial color={wallPalette.sideHex} roughness={0.85} />
       </mesh>
 
-      {/* Optional Lobby Welcome Banner centered high on North Wall */}
-      <WelcomeBannerSign3D
+      {/* North-Wall Top Customizable Company Signboard (centered strictly ABOVE Poster & Whiteboard) */}
+      <CompanyBannerSign3D
         x={floor.centerX}
         z={northWall.z}
-        text={welcomeBanner}
+        titleText={bannerText?.trim() || workspaceName}
+        subtitleText={welcomeBanner}
+        bannerStyle={bannerStyle}
+      />
+
+      {/* West-Wall Large 16:9 Multimedia Screen (Image or Looping Video with click-to-toggle audio) */}
+      <LeftMultimediaScreen3D
+        anchor={layout.westWallScreen}
+        workspaceName={workspaceName}
+        mediaUrl={leftScreenUrl}
+        mediaType={leftScreenType}
+        hideHtmlOverlays={hideHtmlOverlays}
       />
 
       {/* Unified 4-Element North Wall (Strictly Left-to-Right):
@@ -1446,7 +1822,7 @@ function OfficeWorld({
 
       {/* Department Floor Zone Bands */}
       {layout.departments.map((band) => (
-        <DepartmentZoneBand3D key={band.name} band={band} />
+        <DepartmentZoneBand3D key={band.id} band={band} />
       ))}
 
       {/* Dynamic Desks (2x Perpendicular Manager Desk + Face-to-Face Paired Employee Desks) */}

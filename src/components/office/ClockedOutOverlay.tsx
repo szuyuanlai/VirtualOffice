@@ -1,6 +1,6 @@
 "use client";
 
-import { Coffee, History, Loader2, LogIn, LogOut } from "lucide-react";
+import { Building2, Coffee, History, Loader2, LogIn, LogOut } from "lucide-react";
 
 interface ClockedOutOverlayProps {
   workspaceName: string;
@@ -8,6 +8,7 @@ interface ClockedOutOverlayProps {
   loading: boolean;
   loggingOut?: boolean;
   onClockIn: () => void;
+  onBackToHub?: () => void;
   onOpenHistory: () => void;
   onSignOut: () => void;
 }
@@ -18,6 +19,7 @@ export function ClockedOutOverlay({
   loading,
   loggingOut = false,
   onClockIn,
+  onBackToHub,
   onOpenHistory,
   onSignOut,
 }: ClockedOutOverlayProps) {
@@ -46,6 +48,17 @@ export function ClockedOutOverlay({
             )}
             上班打卡並重新進入辦公室
           </button>
+
+          {onBackToHub && (
+            <button
+              type="button"
+              onClick={onBackToHub}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-indigo-500/40 bg-indigo-500/15 px-5 py-3 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
+            >
+              <Building2 className="h-4 w-4" />
+              返回「選擇辦公室大廳」
+            </button>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <button

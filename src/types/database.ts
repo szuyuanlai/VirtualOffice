@@ -8,6 +8,21 @@ export type PresenceStatus = "online" | "dnd" | "away" | "in_meeting";
 export type FloorStyle = "light_tile" | "warm_wood" | "marble";
 export type WallColor = "pure_white" | "warm_cream" | "matte_gray" | "morandi_blue";
 export type DeskTheme = "minimal_white" | "natural_oak" | "dark_walnut";
+export type BannerFontStyle = "sans" | "serif" | "mono" | "rounded";
+export type BannerBgStyle = "none_3d" | "dark_gold" | "minimal_white" | "neon_glow";
+export type LeftScreenType = "image" | "video" | null;
+
+export interface DepartmentConfig {
+  id: string;
+  name: string;
+  desk_count: number;
+}
+
+export interface BannerStyle {
+  font: BannerFontStyle;
+  color: string;
+  bgStyle: BannerBgStyle;
+}
 
 // Dynamic seat IDs supporting scalable office capacity (e.g. SEAT-01 .. SEAT-30+)
 export type SeatId = string;
@@ -46,6 +61,11 @@ export interface Workspace {
   wall_color?: WallColor;
   desk_theme?: DeskTheme;
   welcome_banner?: string;
+  departments_config?: DepartmentConfig[];
+  banner_text?: string;
+  banner_style?: BannerStyle;
+  left_screen_url?: string | null;
+  left_screen_type?: LeftScreenType;
   created_at: string;
   updated_at: string;
 }

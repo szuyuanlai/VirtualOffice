@@ -6,17 +6,32 @@ import type { WorkspaceMember } from "@/types/database";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminPage() {
-  const state = await resolveUserMembership();
+interface AdminPageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function AdminPage({ searchParams }: AdminPageProps) {
+  const params = await searchParams;
+  const workspaceId =
+    typeof params.workspaceId === "string" ? params.workspaceId.trim() : null;
+
+  const state = await resolveUserMembership(workspaceId);
 
   if (!state.user) redirect("/login");
-  if (!state.activeMembership) redirect("/");
-  if (state.activeMembership.role !== "owner") {
-    redirect("/office");
+
+  const targetMembership = workspaceId
+    ? state.selectedActiveMembership
+    : state.visibleMemberships.find(
+        (m) => m.status === "active" && m.role === "owner"
+      ) ?? null;
+
+  if (!targetMembership) redirect("/");
+  if (targetMembership.role !== "owner") {
+    redirect(`/office?workspaceId=${encodeURIComponent(targetMembership.workspace_id)}`);
   }
 
   const supabase = await createClient();
-  const workspace = state.activeMembership.workspaces;
+  const workspace = targetMembership.workspaces;
 
   const [{ data: members }, { data: secret }] = await Promise.all([
     supabase
@@ -33,8 +48,9 @@ export default async function AdminPage() {
 
   return (
     <AdminDashboard
+      key={workspace.id}
       workspace={workspace}
-      currentMember={state.activeMembership}
+      currentMember={targetMembership}
       initialMembers={(members ?? []) as WorkspaceMember[]}
       initialJoinPassword={secret?.join_password ?? "（未設定）"}
     />

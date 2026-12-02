@@ -81,22 +81,13 @@ export async function resolveAuthenticatedDestination(
     return null;
   }
 
-  // Best-effort profile sync before querying workspace_members
+  // Best-effort profile sync before navigating to the unified Workspace Hub
   try {
     await ensureUserProfile(supabase, user);
   } catch {
     // Non-fatal; DB trigger & RPCs also handle profile upsert
   }
 
-  const { data: memberships } = await supabase
-    .from("workspace_members")
-    .select("status")
-    .eq("user_id", user.id)
-    .order("updated_at", { ascending: false });
-
-  const rows = (memberships ?? []) as { status: string }[];
-  if (rows.some((r) => r.status === "active")) return "/office";
-  if (rows.some((r) => r.status === "pending")) return "/pending";
-  if (rows.some((r) => r.status === "removed")) return "/removed";
-  return "/onboarding";
+  // Always land on the unified Workspace Hub ("/") so multi-workspace users pick which office to enter
+  return "/";
 }

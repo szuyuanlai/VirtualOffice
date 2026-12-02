@@ -68,34 +68,23 @@ export default function OnboardingPage() {
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const logoutLockRef = useRef(false);
 
-  // Guard against race conditions on first load after OAuth: wait for auth token before checking membership
+  // Guard only against unauthenticated access; multi-workspace users may freely create/join additional offices
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
     let cancelled = false;
     const supabase = createClient();
 
-    const checkExistingMembership = async () => {
+    const verifyAuth = async () => {
       const dest = await resolveAuthenticatedDestination(supabase);
       if (cancelled) return;
-      if (dest === "/office" || dest === "/pending") {
-        router.refresh();
-        router.replace(dest);
+      if (!dest) {
+        router.replace("/login");
       }
     };
 
-    void checkExistingMembership();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "SIGNED_IN" && session?.user) {
-        void checkExistingMembership();
-      }
-    });
-
+    void verifyAuth();
     return () => {
       cancelled = true;
-      subscription.unsubscribe();
     };
   }, [router]);
 
@@ -105,15 +94,17 @@ export default function OnboardingPage() {
       redirectTimerRef.current = null;
     }
     setRedirecting(true);
+    const targetUrl = createdInfo?.workspace_id
+      ? `/office?workspaceId=${encodeURIComponent(createdInfo.workspace_id)}`
+      : "/";
     router.refresh();
-    router.replace("/office");
-    // Hard fallback in case Next.js router cache delays navigation
+    router.replace(targetUrl);
     setTimeout(() => {
-      if (window.location.pathname !== "/office") {
-        window.location.assign("/office");
+      if (window.location.pathname === "/onboarding") {
+        window.location.assign(targetUrl);
       }
     }, 1200);
-  }, [router]);
+  }, [createdInfo?.workspace_id, router]);
 
   // Automatic redirect after successful workspace creation
   useEffect(() => {
@@ -198,7 +189,7 @@ export default function OnboardingPage() {
       }
 
       router.refresh();
-      const targetPath = result.status === "active" ? "/office" : "/pending";
+      const targetPath = "/";
       router.replace(targetPath);
       setTimeout(() => {
         if (window.location.pathname === "/onboarding") {

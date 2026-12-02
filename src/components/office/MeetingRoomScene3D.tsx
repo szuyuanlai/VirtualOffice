@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Canvas, ThreeEvent, useFrame } from "@react-three/fiber";
+import { useEffect, useMemo, useState } from "react";
+import { Canvas, type ThreeEvent } from "@react-three/fiber";
 import { Html, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import {
@@ -9,8 +9,8 @@ import {
   type MeetingChairSlot,
 } from "@/lib/office-layout";
 import { getDeskPalette, getWallPalette } from "@/lib/office-theme";
-import { buildFloorTexture } from "@/lib/office-theme-3d";
 import { AvatarMesh3D } from "./AvatarMesh3D";
+import { CustomFloorMesh, StudioEnvironment } from "./StudioEnvironment";
 import type {
   DeskTheme,
   FloorStyle,
@@ -77,7 +77,7 @@ function buildStandbyScreenTexture(
     ctx.fillStyle = "#94a3b8";
     ctx.font = '23px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
     ctx.fillText(
-      "點擊任一空椅子即可入座 · 點擊左側「離開會議室」大門可退出會議",
+      "點擊任一空椅子即可入座換位 · 點擊左側「離開會議室」大門可確認退出",
       512,
       352
     );
@@ -104,7 +104,7 @@ function buildExitDoorSignTexture(): THREE.CanvasTexture {
     ctx.fillText("離開會議室", 262, 72);
     ctx.fillStyle = "#38bdf8";
     ctx.font = 'bold 22px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
-    ctx.fillText("EXIT DOOR · 點擊或走近離開", 262, 112);
+    ctx.fillText("EXIT DOOR · 點擊大門確認離開", 262, 112);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -187,6 +187,7 @@ function RoomProjectionWall({
 
 /**
  * Interactive Clickable Meeting Chair with hover highlight & seat status tooltip.
+ * Clicking any empty chair seats the current user on that chair facing the table.
  */
 function MeetingChair3D({
   slot,
@@ -292,6 +293,7 @@ function MeetingChair3D({
 
 /**
  * Matching Architectural 3D Exit Door on the Left Wall of the Meeting Room.
+ * Click handlers strictly isolated to door frame & leaves (with stopPropagation).
  */
 function MeetingExitDoor3D({
   pos,
@@ -311,25 +313,23 @@ function MeetingExitDoor3D({
     return () => tex.dispose();
   }, []);
 
+  const handleDoorOver = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(true);
+    document.body.style.cursor = "pointer";
+  };
+  const handleDoorOut = () => {
+    setHovered(false);
+    document.body.style.cursor = "auto";
+  };
+  const handleDoorClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    onClickDoor();
+  };
+
   return (
-    <group
-      position={pos}
-      rotation={[0, Math.PI / 2, 0]}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHovered(true);
-        document.body.style.cursor = "pointer";
-      }}
-      onPointerOut={() => {
-        setHovered(false);
-        document.body.style.cursor = "auto";
-      }}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClickDoor();
-      }}
-    >
-      {/* Floor welcome/exit mat */}
+    <group position={pos} rotation={[0, Math.PI / 2, 0]}>
+      {/* Floor mat (purely decorative) */}
       <mesh position={[0, 0.025, 0.85]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[2.6, 1.3]} />
         <meshStandardMaterial
@@ -339,67 +339,73 @@ function MeetingExitDoor3D({
         />
       </mesh>
 
-      {/* Architectural Frame matching Entrance Door */}
-      <mesh position={[-1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
-      </mesh>
-      <mesh position={[1.25, 1.4, 0]} castShadow>
-        <boxGeometry args={[0.16, 2.8, 0.24]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
-      </mesh>
-      <mesh position={[0, 2.8, 0]} castShadow>
-        <boxGeometry args={[2.68, 0.18, 0.26]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
-      </mesh>
+      {/* Strictly isolated Door Frame & Door Panels */}
+      <group
+        onPointerOver={handleDoorOver}
+        onPointerOut={handleDoorOut}
+        onClick={handleDoorClick}
+      >
+        <mesh position={[-1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+        </mesh>
+        <mesh position={[1.25, 1.4, 0]} castShadow>
+          <boxGeometry args={[0.16, 2.8, 0.24]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+        </mesh>
+        <mesh position={[0, 2.8, 0]} castShadow>
+          <boxGeometry args={[2.68, 0.18, 0.26]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+        </mesh>
 
-      {/* Twin Door Panels */}
-      <mesh position={[-0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#334155" : "#1e293b"}
-          roughness={0.4}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.38, 0]} castShadow>
-        <boxGeometry args={[1.12, 2.68, 0.1]} />
-        <meshStandardMaterial
-          color={hovered ? "#334155" : "#1e293b"}
-          roughness={0.4}
-        />
-      </mesh>
+        {/* Twin Door Panels */}
+        <mesh position={[-0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#334155" : "#1e293b"}
+            roughness={0.4}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.38, 0]} castShadow>
+          <boxGeometry args={[1.12, 2.68, 0.1]} />
+          <meshStandardMaterial
+            color={hovered ? "#334155" : "#1e293b"}
+            roughness={0.4}
+          />
+        </mesh>
 
-      {/* Frosted Sky-Blue Glass Panes */}
-      <mesh position={[-0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.78, 1.65]} />
-        <meshStandardMaterial
-          color="#7dd3fc"
-          emissive="#0284c7"
-          emissiveIntensity={hovered ? 0.45 : 0.22}
-          transparent
-          opacity={0.78}
-        />
-      </mesh>
-      <mesh position={[0.58, 1.55, 0.055]}>
-        <planeGeometry args={[0.78, 1.65]} />
-        <meshStandardMaterial
-          color="#7dd3fc"
-          emissive="#0284c7"
-          emissiveIntensity={hovered ? 0.45 : 0.22}
-          transparent
-          opacity={0.78}
-        />
-      </mesh>
+        {/* Frosted Sky-Blue Glass Panes */}
+        <mesh position={[-0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.78, 1.65]} />
+          <meshStandardMaterial
+            color="#7dd3fc"
+            emissive="#0284c7"
+            emissiveIntensity={hovered ? 0.45 : 0.22}
+            transparent
+            opacity={0.78}
+          />
+        </mesh>
+        <mesh position={[0.58, 1.55, 0.055]}>
+          <planeGeometry args={[0.78, 1.65]} />
+          <meshStandardMaterial
+            color="#7dd3fc"
+            emissive="#0284c7"
+            emissiveIntensity={hovered ? 0.45 : 0.22}
+            transparent
+            opacity={0.78}
+          />
+        </mesh>
 
-      {/* Stainless Handles */}
-      <mesh position={[-0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.045, 0.45, 0.06]} />
-        <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
-      </mesh>
-      <mesh position={[0.12, 1.25, 0.09]}>
-        <boxGeometry args={[0.045, 0.45, 0.06]} />
-        <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
-      </mesh>
+        {/* Stainless Handles */}
+        <mesh position={[-0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.045, 0.45, 0.06]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
+        </mesh>
+        <mesh position={[0.12, 1.25, 0.09]}>
+          <boxGeometry args={[0.045, 0.45, 0.06]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
+        </mesh>
+      </group>
 
       {/* Overhead Door Plaque */}
       <mesh position={[0, 3.25, 0.06]} castShadow>
@@ -432,6 +438,12 @@ function MeetingExitDoor3D({
   );
 }
 
+/**
+ * Meeting Room 3D World — Free-roam walking (WASD / Arrow keys / floor clicks) is intentionally DISABLED.
+ * Users interact exclusively via:
+ *   1. Clicking any empty chair to sit / switch seats facing the conference table
+ *   2. Clicking the Left-Wall Exit Door to open the "確定要離開會議室嗎？" confirmation dialog
+ */
 function MeetingRoomWorld({
   room,
   floorStyle = "light_tile",
@@ -440,8 +452,6 @@ function MeetingRoomWorld({
   currentMember,
   myOutfitColor,
   mySeatIndex,
-  myPosition,
-  teleportSeq,
   attendees,
   activeMembers,
   activeProjectionStream,
@@ -456,133 +466,6 @@ function MeetingRoomWorld({
   );
   const wallPalette = useMemo(() => getWallPalette(wallColor), [wallColor]);
   const deskPalette = useMemo(() => getDeskPalette(deskTheme), [deskTheme]);
-
-  const [floorTex, setFloorTex] = useState<THREE.CanvasTexture | null>(null);
-  useEffect(() => {
-    const tex = buildFloorTexture(
-      floorStyle,
-      Math.round(spec.roomWidth / 2.2),
-      Math.round(spec.roomDepth / 2.2)
-    );
-    setFloorTex(tex);
-    return () => tex.dispose();
-  }, [floorStyle, spec.roomDepth, spec.roomWidth]);
-
-  const myPosRef = useRef<[number, number]>(myPosition);
-  const targetPosRef = useRef<[number, number] | null>(null);
-  const lastBroadcastPosRef = useRef<[number, number]>(myPosition);
-  const keysRef = useRef<Set<string>>(new Set());
-  const doorProximityArmedRef = useRef(true);
-  const [clickMarker, setClickMarker] = useState<[number, number] | null>(null);
-
-  useEffect(() => {
-    myPosRef.current = myPosition;
-    targetPosRef.current = null;
-    setClickMarker(null);
-    lastBroadcastPosRef.current = myPosition;
-  }, [teleportSeq]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const k = e.key.toLowerCase();
-      if (
-        [
-          "arrowup",
-          "arrowdown",
-          "arrowleft",
-          "arrowright",
-          "w",
-          "a",
-          "s",
-          "d",
-        ].includes(k)
-      ) {
-        keysRef.current.add(k);
-        targetPosRef.current = null;
-      }
-    };
-    const handleKeyUp = (e: KeyboardEvent) => {
-      keysRef.current.delete(e.key.toLowerCase());
-    };
-    const handleBlur = () => keysRef.current.clear();
-
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-    window.addEventListener("blur", handleBlur);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-      window.removeEventListener("blur", handleBlur);
-    };
-  }, []);
-
-  const clampRoomPos = (x: number, z: number): [number, number] => [
-    Math.max(-spec.roomWidth / 2 + 0.9, Math.min(spec.roomWidth / 2 - 0.9, x)),
-    Math.max(spec.northWallZ + 1.1, Math.min(spec.southWallZ - 0.9, z)),
-  ];
-
-  useFrame((_, delta) => {
-    const speed = 5.2;
-    let [x, z] = myPosRef.current;
-    let moved = false;
-
-    const keys = keysRef.current;
-    let vx = 0;
-    let vz = 0;
-    if (keys.has("arrowup") || keys.has("w")) vz -= 1;
-    if (keys.has("arrowdown") || keys.has("s")) vz += 1;
-    if (keys.has("arrowleft") || keys.has("a")) vx -= 1;
-    if (keys.has("arrowright") || keys.has("d")) vx += 1;
-
-    if (vx !== 0 || vz !== 0) {
-      const len = Math.hypot(vx, vz);
-      x += (vx / len) * speed * delta;
-      z += (vz / len) * speed * delta;
-      [x, z] = clampRoomPos(x, z);
-      moved = true;
-    } else if (targetPosRef.current) {
-      const [tx, tz] = targetPosRef.current;
-      const dx = tx - x;
-      const dz = tz - z;
-      const dist = Math.hypot(dx, dz);
-      if (dist <= 0.12) {
-        x = tx;
-        z = tz;
-        targetPosRef.current = null;
-        setClickMarker(null);
-        moved = true;
-      } else {
-        const step = Math.min(dist, speed * delta);
-        x += (dx / dist) * step;
-        z += (dz / dist) * step;
-        [x, z] = clampRoomPos(x, z);
-        moved = true;
-      }
-    }
-
-    if (moved) {
-      myPosRef.current = [x, z];
-      const [lx, lz] = lastBroadcastPosRef.current;
-      if (Math.hypot(x - lx, z - lz) > 0.08 || !targetPosRef.current) {
-        lastBroadcastPosRef.current = [x, z];
-        onMovePosition([x, z], null);
-      }
-
-      // Check proximity to Left-Wall Exit Door (with hysteresis)
-      const [dxDoor, dzDoor] = spec.exitDoor.triggerPos;
-      const distToDoor = Math.hypot(x - dxDoor, z - dzDoor);
-      if (distToDoor < 1.75 && doorProximityArmedRef.current && !hideHtmlOverlays) {
-        doorProximityArmedRef.current = false;
-        targetPosRef.current = null;
-        setClickMarker(null);
-        onRequestLeaveMeeting();
-      } else if (distToDoor > 2.65) {
-        doorProximityArmedRef.current = true;
-      }
-    }
-  });
 
   const memberById = useMemo(() => {
     const map = new Map<string, WorkspaceMember>();
@@ -605,16 +488,10 @@ function MeetingRoomWorld({
     return map;
   }, [attendees, currentMember.id, mySeatIndex, spec.chairs.length]);
 
-  function handleFloorClick(e: ThreeEvent<MouseEvent>) {
-    e.stopPropagation();
-    const clamped = clampRoomPos(e.point.x, e.point.z);
-    targetPosRef.current = clamped;
-    setClickMarker(clamped);
-  }
-
   return (
     <>
       <color attach="background" args={[wallPalette.bgHex]} />
+      <StudioEnvironment />
       <hemisphereLight args={["#ffffff", "#cbd5e1", 0.95]} />
       <ambientLight intensity={0.45} />
       <directionalLight
@@ -625,20 +502,14 @@ function MeetingRoomWorld({
         shadow-mapSize={[2048, 2048]}
       />
 
-      {/* Dynamic Independent Conference Room Floor */}
-      <mesh
+      {/* Dynamic Independent Conference Room Floor (non-interactive — clicking floor does NOT walk) */}
+      <CustomFloorMesh
+        floorStyle={floorStyle}
+        width={spec.roomWidth}
+        depth={spec.roomDepth}
         position={[0, 0, spec.roomCenterZ]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        receiveShadow
-        onClick={handleFloorClick}
-      >
-        <planeGeometry args={[spec.roomWidth, spec.roomDepth]} />
-        {floorTex ? (
-          <meshStandardMaterial map={floorTex} roughness={0.82} />
-        ) : (
-          <meshStandardMaterial color="#e8eef6" roughness={0.85} />
-        )}
-      </mesh>
+      />
+
       {/* Conference table carpet pad */}
       <mesh
         position={[0, 0.015, spec.tableCenterZ]}
@@ -646,16 +517,20 @@ function MeetingRoomWorld({
         receiveShadow
       >
         <planeGeometry args={[7.4, spec.tableLength + 3.2]} />
-        <meshStandardMaterial color="#dce6f4" roughness={0.92} transparent opacity={0.72} />
+        <meshStandardMaterial
+          color="#dce6f4"
+          roughness={0.92}
+          metalness={0.04}
+          transparent
+          opacity={0.72}
+        />
       </mesh>
 
       {/* Architectural Walls (colored by Workspace wall_color) */}
-      {/* North Projection Wall */}
       <mesh position={[0, 2.35, spec.northWallZ - 0.12]} receiveShadow>
         <boxGeometry args={[spec.roomWidth + 0.5, 4.7, 0.25]} />
         <meshStandardMaterial color={wallPalette.mainHex} roughness={0.85} />
       </mesh>
-      {/* West (Left) Wall hosting the Exit Door */}
       <mesh
         position={[-spec.roomWidth / 2 - 0.12, 2.0, spec.roomCenterZ]}
         receiveShadow
@@ -663,7 +538,6 @@ function MeetingRoomWorld({
         <boxGeometry args={[0.25, 4.0, spec.roomDepth + 0.3]} />
         <meshStandardMaterial color={wallPalette.sideHex} roughness={0.85} />
       </mesh>
-      {/* East (Right) Wall */}
       <mesh
         position={[spec.roomWidth / 2 + 0.12, 1.5, spec.roomCenterZ]}
         receiveShadow
@@ -672,7 +546,7 @@ function MeetingRoomWorld({
         <meshStandardMaterial color={wallPalette.sideHex} roughness={0.85} />
       </mesh>
 
-      {/* Left-Wall Matching 3D Exit Door */}
+      {/* Left-Wall Matching 3D Exit Door (Click -> Confirmation Dialog) */}
       <MeetingExitDoor3D
         pos={spec.exitDoor.pos}
         hideHtmlOverlays={hideHtmlOverlays}
@@ -696,12 +570,12 @@ function MeetingRoomWorld({
             roughness={0.38}
           />
         </mesh>
-        {/* Center Cable Management Inlay Strip */}
         <mesh position={[0, 0.845, 0]}>
-          <boxGeometry args={[0.92, 0.015, Math.max(2.0, spec.tableLength - 1.1)]} />
+          <boxGeometry
+            args={[0.92, 0.015, Math.max(2.0, spec.tableLength - 1.1)]}
+          />
           <meshStandardMaterial color={deskPalette.ownerHex} roughness={0.5} />
         </mesh>
-        {/* Dynamic Pedestal Supports */}
         {[
           -spec.tableLength * 0.32,
           ...(spec.tableLength > 7.2 ? [0] : []),
@@ -726,10 +600,6 @@ function MeetingRoomWorld({
             isMine={isMine}
             hideHtmlOverlays={hideHtmlOverlays}
             onClickSit={() => {
-              targetPosRef.current = null;
-              setClickMarker(null);
-              myPosRef.current = [slot.x, slot.z];
-              lastBroadcastPosRef.current = [slot.x, slot.z];
               onMovePosition([slot.x, slot.z], slot.index);
             }}
           />
@@ -753,64 +623,25 @@ function MeetingRoomWorld({
         </group>
       ))}
 
-      {/* Floor Click Target Ripple */}
-      {clickMarker && (
-        <mesh
-          position={[clickMarker[0], 0.04, clickMarker[1]]}
-          rotation={[-Math.PI / 2, 0, 0]}
-        >
-          <ringGeometry args={[0.25, 0.42, 24]} />
-          <meshBasicMaterial color="#0ea5e9" transparent opacity={0.8} />
-        </mesh>
-      )}
-
-      {/* Attendees (Seated at Clicked Chairs or Walking) with Overhead Translucent Mic Status */}
+      {/* Attendees Seated on Clicked Conference Chairs with Overhead Translucent Mic Status */}
       {attendees.map((peer, fallbackIdx) => {
         const isSelf = peer.memberId === currentMember.id;
         const mem = memberById.get(peer.memberId);
 
         const seatIdx = isSelf ? mySeatIndex : peer.meetingSeatIndex ?? null;
-        const seatedChair =
+        const resolvedChair =
           seatIdx !== null && seatIdx >= 0 && seatIdx < spec.chairs.length
             ? spec.chairs[seatIdx]
-            : null;
-
-        let ax: number;
-        let az: number;
-        let fixedRot: number | undefined;
-
-        if (seatedChair) {
-          ax = seatedChair.x;
-          az = seatedChair.z;
-          fixedRot = seatedChair.rotY;
-        } else if (isSelf) {
-          ax = myPosition[0];
-          az = myPosition[1];
-          fixedRot = undefined;
-        } else if (
-          peer.zone === "meeting_room" &&
-          Math.abs(peer.x) <= spec.roomWidth / 2 &&
-          peer.z >= spec.northWallZ &&
-          peer.z <= spec.southWallZ
-        ) {
-          ax = peer.x;
-          az = peer.z;
-          fixedRot = undefined;
-        } else {
-          const fallbackSlot = spec.chairs[fallbackIdx % spec.chairs.length];
-          ax = fallbackSlot.x;
-          az = fallbackSlot.z;
-          fixedRot = fallbackSlot.rotY;
-        }
+            : spec.chairs[fallbackIdx % spec.chairs.length];
 
         const isMicOpen = Boolean(peer.inMeetingAudio && !peer.meetingMuted);
 
         return (
           <AvatarMesh3D
             key={peer.memberId}
-            x={ax}
-            z={az}
-            fixedRotationY={fixedRot}
+            x={resolvedChair.x}
+            z={resolvedChair.z}
+            fixedRotationY={resolvedChair.rotY}
             displayName={peer.displayName}
             role={mem?.role ?? peer.role}
             jobTitle={mem?.job_title || peer.jobTitle}

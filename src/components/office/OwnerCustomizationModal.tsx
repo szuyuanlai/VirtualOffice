@@ -9,7 +9,9 @@ import {
   FLOOR_STYLE_OPTIONS,
   WALL_COLOR_OPTIONS,
 } from "@/lib/office-theme";
+import { normalizeDepartmentsConfig } from "@/lib/office-layout";
 import type {
+  DepartmentConfig,
   DeskTheme,
   FloorStyle,
   WallColor,
@@ -21,9 +23,11 @@ import {
   Crown,
   ExternalLink,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Palette,
   PenLine,
+  Plus,
   Save,
   SlidersHorizontal,
   Sparkles,
@@ -31,8 +35,6 @@ import {
   Upload,
   X,
 } from "lucide-react";
-
-const CAPACITY_PRESETS = [5, 10, 20, 30] as const;
 
 interface OwnerCustomizationModalProps {
   workspace: Workspace;
@@ -67,6 +69,9 @@ export function OwnerCustomizationModal({
   const [welcomeBanner, setWelcomeBanner] = useState<string>(
     workspace.welcome_banner ?? ""
   );
+  const [bannerText, setBannerText] = useState<string>(
+    workspace.banner_text?.trim() || workspace.name
+  );
   const [savingDecor, setSavingDecor] = useState(false);
 
   // Poster & Whiteboard states
@@ -79,10 +84,23 @@ export function OwnerCustomizationModal({
   );
   const [savingWhiteboard, setSavingWhiteboard] = useState(false);
 
-  // Capacity states
-  const currentCapacity = workspace.max_capacity ?? workspace.max_seats ?? 10;
-  const [capacityDraft, setCapacityDraft] = useState<number>(currentCapacity);
-  const [savingCapacity, setSavingCapacity] = useState(false);
+  // Department & Desk Scaling states (v5: 1 Column = 1 Department)
+  const initialDepts = useMemo(
+    () =>
+      normalizeDepartmentsConfig(
+        workspace.departments_config,
+        workspace.max_capacity ?? workspace.max_seats ?? 6
+      ),
+    [workspace.departments_config, workspace.max_capacity, workspace.max_seats]
+  );
+  const [departmentsDraft, setDepartmentsDraft] =
+    useState<DepartmentConfig[]>(initialDepts);
+  const [savingDepartments, setSavingDepartments] = useState(false);
+
+  const totalDepartmentDesks = useMemo(
+    () => departmentsDraft.reduce((acc, d) => acc + d.desk_count, 0),
+    [departmentsDraft]
+  );
 
   const [notice, setNotice] = useState<{
     type: "success" | "error";
@@ -108,6 +126,7 @@ export function OwnerCustomizationModal({
         wall_color: wallColor,
         desk_theme: deskTheme,
         welcome_banner: welcomeBanner.trim(),
+        banner_text: bannerText.trim() || workspace.name,
       };
       const { error } = await supabase
         .from("workspaces")
@@ -212,29 +231,83 @@ export function OwnerCustomizationModal({
     }
   }
 
-  async function handleApplyCapacity() {
-    const clamped = Math.max(1, Math.min(100, Math.floor(capacityDraft)));
-    setSavingCapacity(true);
+  function handleAddDepartment() {
+    if (departmentsDraft.length >= 12) return;
+    const nextIdx = departmentsDraft.length + 1;
+    setDepartmentsDraft((prev) => [
+      ...prev,
+      {
+        id: `dept-${Date.now()}-${nextIdx}`,
+        name: `新部門 ${nextIdx}`,
+        desk_count: 4,
+      },
+    ]);
+  }
+
+  function handleRemoveDepartment(index: number) {
+    if (departmentsDraft.length <= 1) return;
+    setDepartmentsDraft((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  async function handleApplyDepartmentsConfig() {
+    if (departmentsDraft.length === 0) return;
+    const sanitized: DepartmentConfig[] = departmentsDraft.map((d, idx) => ({
+      id: d.id || `dept-${idx + 1}`,
+      name: d.name.trim() || `部門 ${idx + 1}`,
+      desk_count: Math.max(1, Math.min(30, Math.floor(d.desk_count || 1))),
+    }));
+
+    // Track renamed departments so seated employees keep their department affiliation
+    const renamedMap: Record<string, string> = {};
+    for (const oldDept of initialDepts) {
+      const nextDept = sanitized.find((d) => d.id === oldDept.id);
+      if (nextDept && oldDept.name !== nextDept.name) {
+        renamedMap[oldDept.name] = nextDept.name;
+      }
+    }
+
+    setSavingDepartments(true);
     setNotice(null);
     try {
-      const { data, error } = await supabase.rpc("update_workspace_capacity", {
-        p_workspace_id: workspace.id,
-        p_new_capacity: clamped,
-      });
+      const { data, error } = await supabase.rpc(
+        "update_workspace_departments_config",
+        {
+          p_workspace_id: workspace.id,
+          p_departments: sanitized,
+          p_renamed_map: renamedMap,
+        }
+      );
       if (error) throw error;
       const res = data as {
-        new_capacity?: number;
-        reassigned_count?: number;
-        moved_to_lounge_count?: number;
+        total_capacity?: number;
+        departments_config?: DepartmentConfig[];
       } | null;
-      const applied = res?.new_capacity ?? clamped;
-      onWorkspaceUpdated({ max_capacity: applied, max_seats: applied });
+      const appliedDepts = res?.departments_config ?? sanitized;
+      const appliedCap =
+        res?.total_capacity ??
+        appliedDepts.reduce((sum, d) => sum + d.desk_count, 0);
+
+      setDepartmentsDraft(appliedDepts);
+      onWorkspaceUpdated({
+        departments_config: appliedDepts,
+        max_capacity: appliedCap,
+        max_seats: appliedCap,
+      });
       await onCapacityApplied();
-      flash("success", `辦公室規模已調整為 ${applied} 人並即時同步 3D 座位！`);
+      flash(
+        "success",
+        `已套用 ${appliedDepts.length} 個部門（共 ${appliedCap} 席員工辦公桌），3D 辦公室將即時重排！`
+      );
     } catch (err) {
-      flash("error", formatSupabaseError(err, "調整辦公室人數規模失敗"));
+      flash(
+        "error",
+        formatSupabaseError(
+          err,
+          "更新部門與辦公桌規模失敗，請確認已執行 supabase/update_office_v5.sql"
+        )
+      );
     } finally {
-      setSavingCapacity(false);
+      setSavingDepartments(false);
     }
   }
 
@@ -302,7 +375,7 @@ export function OwnerCustomizationModal({
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            人數規模與組織後台
+            部門桌數規模與後台
           </button>
         </div>
 
@@ -454,19 +527,34 @@ export function OwnerCustomizationModal({
                 </div>
               </div>
 
-              {/* Welcome Banner */}
-              <div>
-                <label className="mb-1.5 block text-xs font-bold text-white">
-                  4. 大廳迎賓標語（welcome_banner）
-                </label>
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={welcomeBanner}
-                  onChange={(e) => setWelcomeBanner(e.target.value)}
-                  placeholder="例如：歡迎來到星辰數位 · 共創卓越遠端辦公體驗（留空則隱藏主牆標語）"
-                  className="w-full rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
-                />
+              {/* North Company Signboard Text + Welcome Banner */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-white">
+                    4. 北側正面公司名稱招牌（banner_text）
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={bannerText}
+                    onChange={(e) => setBannerText(e.target.value)}
+                    placeholder={workspace.name}
+                    className="w-full rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-white">
+                    5. 大廳迎賓標語（welcome_banner）
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={welcomeBanner}
+                    onChange={(e) => setWelcomeBanner(e.target.value)}
+                    placeholder="選填：招牌副標題或迎賓標語"
+                    className="w-full rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end">
@@ -573,50 +661,103 @@ export function OwnerCustomizationModal({
           {tab === "scale" && (
             <div className="space-y-5">
               <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-5">
-                <h3 className="text-sm font-bold text-white">
-                  辦公室人數規模（目前上限：{currentCapacity} 人）
-                </h3>
-                <p className="mt-1 text-xs text-slate-400">
-                  調整正式座位數（SEAT-01 ~ SEAT-NN）。縮編時系統將自動遞補空位或將超額成員移至流動工位區。
-                </p>
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  {CAPACITY_PRESETS.map((cap) => (
-                    <button
-                      key={cap}
-                      type="button"
-                      onClick={() => setCapacityDraft(cap)}
-                      className={`rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
-                        capacityDraft === cap
-                          ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                          : "border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
-                      }`}
-                    >
-                      {cap} 人
-                    </button>
-                  ))}
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={capacityDraft}
-                    onChange={(e) => {
-                      const v = Number.parseInt(e.target.value, 10);
-                      if (!Number.isNaN(v)) {
-                        setCapacityDraft(Math.max(1, Math.min(100, v)));
-                      }
-                    }}
-                    className="w-20 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-center font-mono text-xs font-bold text-white"
-                  />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-white">
+                      <Layers className="h-4 w-4 text-amber-400" />
+                      部門與辦公桌規模設定（一排一個部門）
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-400">
+                      總容量自動加總：
+                      <span className="mx-1 font-mono font-bold text-amber-300">
+                        {totalDepartmentDesks} 席
+                      </span>
+                      （老闆獨立辦公室另計，不佔用部門桌數）
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    disabled={savingCapacity || capacityDraft === currentCapacity}
-                    onClick={() => void handleApplyCapacity()}
+                    disabled={departmentsDraft.length >= 12}
+                    onClick={handleAddDepartment}
+                    className="inline-flex items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新增部門
+                  </button>
+                </div>
+
+                <div className="mt-4 space-y-2.5">
+                  {departmentsDraft.map((dept, idx) => (
+                    <div
+                      key={dept.id}
+                      className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2.5"
+                    >
+                      <span className="rounded-lg bg-slate-800 px-2 py-1 font-mono text-[11px] font-bold text-slate-300">
+                        第 {idx + 1} 排
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={24}
+                        value={dept.name}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDepartmentsDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, name: val } : item
+                            )
+                          );
+                        }}
+                        placeholder="部門名稱"
+                        className="min-w-[140px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400">桌數</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={dept.desk_count}
+                          onChange={(e) => {
+                            const v = Number.parseInt(e.target.value, 10);
+                            const safe = Number.isNaN(v)
+                              ? 1
+                              : Math.max(1, Math.min(30, v));
+                            setDepartmentsDraft((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, desk_count: safe } : item
+                              )
+                            );
+                          }}
+                          className="w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-center font-mono text-xs font-bold text-white"
+                        />
+                      </div>
+                      {departmentsDraft.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDepartment(idx)}
+                          title="刪除此部門"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingDepartments}
+                    onClick={() => void handleApplyDepartmentsConfig()}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
                   >
-                    {savingCapacity && (
+                    {savingDepartments ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
                     )}
-                    套用規模
+                    套用部門與桌數規模
                   </button>
                 </div>
               </div>
@@ -624,14 +765,14 @@ export function OwnerCustomizationModal({
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-5">
                 <div>
                   <h3 className="text-sm font-bold text-white">
-                    完整組織管理後台（審核、部門分配、座位對調、組織樹）
+                    完整組織管理後台（審核、左側影片布幕、招牌字體、座位圖、組織樹）
                   </h3>
                   <p className="mt-1 text-xs text-indigo-200/80">
-                    前往老闆後台進行成員加入審核、調整各員工部門與主管職稱、視覺化組織從屬樹管理。
+                    前往老闆後台進行成員加入審核、自訂正面招牌風格與左側 16:9 多媒體影片布幕、部門分區座位分配。
                   </p>
                 </div>
                 <Link
-                  href="/admin"
+                  href={`/admin?workspaceId=${workspace.id}`}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
                 >
                   <span>開啟老闆後台</span>
