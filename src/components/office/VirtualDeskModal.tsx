@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
   canViewerAccessPrivateDesk,
@@ -22,6 +22,7 @@ import type {
 import {
   Calendar,
   CheckSquare,
+  Clock,
   Download,
   EyeOff,
   FileUp,
@@ -49,6 +50,13 @@ interface VirtualDeskModalProps {
   onStartDM: (memberId: string) => void;
   onStartCall: (memberId: string, name: string) => void;
   onMemberUpdated: (updated: Partial<WorkspaceMember> & { id: string }) => void;
+}
+
+function formatLocalDateTimeValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function VirtualDeskModal({
@@ -87,20 +95,47 @@ export function VirtualDeskModal({
 
   const [eventTitle, setEventTitle] = useState("");
   const [eventDesc, setEventDesc] = useState("");
+  const startInputRef = useRef<HTMLInputElement | null>(null);
+  const endInputRef = useRef<HTMLInputElement | null>(null);
   const [eventStart, setEventStart] = useState(() => {
     const now = new Date();
     now.setMinutes(0, 0, 0);
-    return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
-      .toISOString()
-      .slice(0, 16);
+    return formatLocalDateTimeValue(now);
   });
   const [eventEnd, setEventEnd] = useState(() => {
     const later = new Date(Date.now() + 60 * 60 * 1000);
     later.setMinutes(0, 0, 0);
-    return new Date(later.getTime() - later.getTimezoneOffset() * 60000)
-      .toISOString()
-      .slice(0, 16);
+    return formatLocalDateTimeValue(later);
   });
+
+  function openDateTimePicker(
+    ref: React.RefObject<HTMLInputElement | null>
+  ) {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    try {
+      (el as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+    } catch {
+      // Fallback gracefully when browser restricts programmatic showPicker
+    }
+  }
+
+  function applyQuickPreset(dayOffset: number, hour: number, minute = 0) {
+    const start = new Date();
+    start.setDate(start.getDate() + dayOffset);
+    start.setHours(hour, minute, 0, 0);
+    const end = new Date(start.getTime() + 60 * 60 * 1000);
+    setEventStart(formatLocalDateTimeValue(start));
+    setEventEnd(formatLocalDateTimeValue(end));
+  }
+
+  function applyEndOffsetMinutes(minutes: number) {
+    const base = eventStart ? new Date(eventStart) : new Date();
+    if (Number.isNaN(base.getTime())) return;
+    const end = new Date(base.getTime() + minutes * 60 * 1000);
+    setEventEnd(formatLocalDateTimeValue(end));
+  }
 
   const [fileNote, setFileNote] = useState("");
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -584,28 +619,123 @@ export function VirtualDeskModal({
                             className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
                           />
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="datetime-local"
-                            required
-                            value={eventStart}
-                            onChange={(e) => setEventStart(e.target.value)}
-                            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
-                          />
-                          <span className="text-xs text-slate-500">至</span>
-                          <input
-                            type="datetime-local"
-                            required
-                            value={eventEnd}
-                            onChange={(e) => setEventEnd(e.target.value)}
-                            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
-                          />
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <div
+                            onClick={() => openDateTimePicker(startInputRef)}
+                            className="group cursor-pointer rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 transition hover:border-indigo-500/70"
+                          >
+                            <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-slate-400 group-hover:text-indigo-300">
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="h-3 w-3 text-indigo-400" />
+                                開始日期與時間（點擊任處展開日曆）
+                              </span>
+                            </div>
+                            <input
+                              ref={startInputRef}
+                              type="datetime-local"
+                              required
+                              style={{ colorScheme: "dark" }}
+                              value={eventStart}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDateTimePicker(startInputRef);
+                              }}
+                              onChange={(e) => {
+                                const nextStart = e.target.value;
+                                setEventStart(nextStart);
+                                if (
+                                  nextStart &&
+                                  (!eventEnd || eventEnd <= nextStart)
+                                ) {
+                                  const d = new Date(nextStart);
+                                  if (!Number.isNaN(d.getTime())) {
+                                    setEventEnd(
+                                      formatLocalDateTimeValue(
+                                        new Date(d.getTime() + 60 * 60 * 1000)
+                                      )
+                                    );
+                                  }
+                                }
+                              }}
+                              className="w-full cursor-pointer bg-transparent text-xs font-medium text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <div
+                            onClick={() => openDateTimePicker(endInputRef)}
+                            className="group cursor-pointer rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 transition hover:border-indigo-500/70"
+                          >
+                            <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-slate-400 group-hover:text-indigo-300">
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="h-3 w-3 text-cyan-400" />
+                                結束日期與時間（點擊任處展開日曆）
+                              </span>
+                            </div>
+                            <input
+                              ref={endInputRef}
+                              type="datetime-local"
+                              required
+                              style={{ colorScheme: "dark" }}
+                              value={eventEnd}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDateTimePicker(endInputRef);
+                              }}
+                              onChange={(e) => setEventEnd(e.target.value)}
+                              className="w-full cursor-pointer bg-transparent text-xs font-medium text-white focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Quick One-Click Schedule Time Presets */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] text-slate-500">
+                              快捷選時：
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => applyQuickPreset(0, 14, 0)}
+                              className="rounded-lg border border-slate-700/80 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 transition hover:border-indigo-400/60 hover:bg-indigo-600/25 hover:text-white"
+                            >
+                              今天 14:00
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyQuickPreset(0, 16, 0)}
+                              className="rounded-lg border border-slate-700/80 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 transition hover:border-indigo-400/60 hover:bg-indigo-600/25 hover:text-white"
+                            >
+                              今天 16:00
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyQuickPreset(1, 10, 0)}
+                              className="rounded-lg border border-slate-700/80 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 transition hover:border-indigo-400/60 hover:bg-indigo-600/25 hover:text-white"
+                            >
+                              明天 10:00
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyEndOffsetMinutes(30)}
+                              className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[11px] text-cyan-200 transition hover:bg-cyan-500/25"
+                            >
+                              結束時間 +30 分
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyEndOffsetMinutes(60)}
+                              className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[11px] text-cyan-200 transition hover:bg-cyan-500/25"
+                            >
+                              結束時間 +1 小時
+                            </button>
+                          </div>
+
                           <button
                             type="submit"
-                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                            className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
                           >
                             <Plus className="h-3.5 w-3.5" />
-                            排程
+                            新增排程
                           </button>
                         </div>
                       </form>

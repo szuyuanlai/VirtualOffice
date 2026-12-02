@@ -25,6 +25,17 @@ interface MeetingRoomLobbyModalProps {
   onRoomCreated: (room: MeetingRoom) => void;
 }
 
+const CAPACITY_OPTIONS = [4, 6, 7, 8, 10, 12] as const;
+
+function describeSeatingPattern(cap: number): string {
+  if (cap % 2 === 1) {
+    const side = Math.floor((cap - 1) / 2);
+    return `左 ${side} + 右 ${side} + 主位 1`;
+  }
+  const side = cap / 2;
+  return `左 ${side} + 右 ${side} 對稱`;
+}
+
 function getNextDefaultRoomName(rooms: MeetingRoom[]): string {
   const used = new Set(rooms.map((r) => r.name.trim()));
   let idx = 1;
@@ -48,6 +59,7 @@ export function MeetingRoomLobbyModal({
 
   const [showCreateForm, setShowCreateForm] = useState(rooms.length === 0);
   const [roomName, setRoomName] = useState(defaultNextName);
+  const [capacity, setCapacity] = useState<number>(7);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -85,6 +97,7 @@ export function MeetingRoomLobbyModal({
         .insert({
           workspace_id: workspaceId,
           name: trimmed,
+          capacity,
           created_by: currentMemberId,
           is_active: true,
         })
@@ -96,7 +109,12 @@ export function MeetingRoomLobbyModal({
       onRoomCreated(created);
       onEnterRoom(created);
     } catch (err) {
-      setError(formatSupabaseError(err, "建立會議室失敗，請確認已執行 update_office_v3.sql"));
+      setError(
+        formatSupabaseError(
+          err,
+          "建立會議室失敗，請確認已執行 update_office_v4.sql"
+        )
+      );
     } finally {
       setCreating(false);
     }
@@ -165,7 +183,7 @@ export function MeetingRoomLobbyModal({
                             {room.name}
                           </span>
                           <span className="shrink-0 rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
-                            {attendees.length} 人開會中
+                            {attendees.length} / {room.capacity ?? 7} 人開會中
                           </span>
                         </div>
                         {attendees.length > 0 && (
@@ -240,6 +258,34 @@ export function MeetingRoomLobbyModal({
                   placeholder={defaultNextName}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
                 />
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-300">
+                  <span>會議人數上限（自動伸縮長桌與椅位）</span>
+                  <span className="font-medium text-cyan-300">
+                    {describeSeatingPattern(capacity)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                  {CAPACITY_OPTIONS.map((cap) => {
+                    const active = capacity === cap;
+                    return (
+                      <button
+                        key={cap}
+                        type="button"
+                        onClick={() => setCapacity(cap)}
+                        className={`rounded-xl border px-2 py-2 text-center text-xs font-bold transition ${
+                          active
+                            ? "border-cyan-400 bg-cyan-500/20 text-white ring-1 ring-cyan-400/50"
+                            : "border-slate-700 bg-slate-950/80 text-slate-300 hover:border-slate-600 hover:text-white"
+                        }`}
+                      >
+                        {cap} 人
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {error && (

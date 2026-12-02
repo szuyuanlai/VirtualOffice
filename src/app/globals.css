@@ -76,5 +76,20 @@
 }
 
 .animate-toast-4s {
-  animation: toastFadeInOut 4s ease-in-out forwards;
+  animation: toastFadeInOut 6s ease-in-out forwards;
+}
+
+@keyframes popupSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-popup-in {
+  animation: popupSlideIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { formatMemberDisplayName } from "@/lib/format";
 import {
+  getNotificationUserEnabled,
   playMessageChime,
   sendDesktopMessageNotification,
 } from "@/lib/notifications";
@@ -325,7 +326,7 @@ export function useChatSystem({
     setToasts((prev) => [...prev.slice(-3), toast]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== toast.id));
-    }, 4000);
+    }, 6500);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -470,8 +471,7 @@ export function useChatSystem({
               drawerOpenRef.current &&
               activeChannelRef.current === msg.channel_id;
 
-            // Play gentle synthesized two-tone chime for incoming messages (including in DND)
-            playMessageChime();
+            const popupEnabled = getNotificationUserEnabled();
 
             if (isActivelyViewingThisChannel) {
               void markChannelRead(msg.channel_id);
@@ -482,48 +482,61 @@ export function useChatSystem({
               }));
             }
 
-            const sender = memberMapRef.current.get(msg.sender_member_id);
-            const senderName = formatMemberDisplayName(sender, "同事");
-            const senderAvatar =
-              peersRef.current?.[msg.sender_member_id]?.avatarUrl ||
-              sender?.profiles?.avatar_url ||
-              null;
-            const ch = channelsRef.current.find((c) => c.id === msg.channel_id);
-            const channelTitle = ch
-              ? getChannelTitleFrom(
-                  ch,
-                  channelMembersRef.current,
-                  memberMapRef.current
-                )
-              : "新訊息";
-            const preview = formatMessagePreview(msg);
+            // Respect user popup notification toggle (silent when OFF)
+            if (popupEnabled) {
+              // Play gentle synthesized two-tone chime for incoming messages
+              playMessageChime();
 
-            if (isTabHidden) {
-              // Background tab / minimized window -> Native System Desktop Notification (even in DND)
-              const desktopTitle =
-                ch?.type === "group"
-                  ? `${channelTitle}（${senderName}）`
-                  : senderName;
-              sendDesktopMessageNotification({
-                title: desktopTitle,
-                body: preview,
-                icon: senderAvatar,
-                tag: msg.channel_id,
-                onClick: () => {
-                  onOpenChannelRef.current?.(msg.channel_id);
-                },
-              });
-            } else if (!isActivelyViewingThisChannel) {
-              // Foreground tab -> Translucent 4s bottom-right Web Toast (even in DND)
-              pushToast({
-                id: msg.id,
-                channelId: msg.channel_id,
-                channelTitle,
-                senderName,
-                senderColor: sender?.profiles?.avatar_color || "#6366f1",
-                preview,
-                createdAt: Date.now(),
-              });
+              const sender = memberMapRef.current.get(msg.sender_member_id);
+              const senderName = formatMemberDisplayName(sender, "同事");
+              const senderAvatar =
+                peersRef.current?.[msg.sender_member_id]?.avatarUrl ||
+                sender?.profiles?.avatar_url ||
+                null;
+              const ch = channelsRef.current.find(
+                (c) => c.id === msg.channel_id
+              );
+              const channelTitle = ch
+                ? getChannelTitleFrom(
+                    ch,
+                    channelMembersRef.current,
+                    memberMapRef.current
+                  )
+                : "新訊息";
+              const preview = formatMessagePreview(msg);
+
+              // Always show bottom-right interactive floating Popup Card when not actively viewing this channel
+              // (regardless of whether the browser tab is focused or hidden)
+              if (!isActivelyViewingThisChannel) {
+                pushToast({
+                  id: msg.id,
+                  channelId: msg.channel_id,
+                  channelTitle,
+                  senderName,
+                  senderColor: sender?.profiles?.avatar_color || "#6366f1",
+                  senderAvatarUrl: senderAvatar,
+                  preview,
+                  kind: "message",
+                  createdAt: Date.now(),
+                });
+              }
+
+              // Also trigger native browser desktop notification if tab is in background & permission granted
+              if (isTabHidden) {
+                const desktopTitle =
+                  ch?.type === "group"
+                    ? `${channelTitle}（${senderName}）`
+                    : senderName;
+                sendDesktopMessageNotification({
+                  title: desktopTitle,
+                  body: preview,
+                  icon: senderAvatar,
+                  tag: msg.channel_id,
+                  onClick: () => {
+                    onOpenChannelRef.current?.(msg.channel_id);
+                  },
+                });
+              }
             }
           }
         }

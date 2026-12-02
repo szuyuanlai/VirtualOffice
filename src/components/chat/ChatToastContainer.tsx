@@ -1,7 +1,8 @@
 "use client";
 
+import { UserAvatar } from "@/components/common/UserAvatar";
 import type { ToastMessage } from "@/types/database";
-import { MessageCircle, X } from "lucide-react";
+import { MessageSquareReply, PhoneIncoming, X } from "lucide-react";
 
 interface ChatToastContainerProps {
   toasts: ToastMessage[];
@@ -9,6 +10,10 @@ interface ChatToastContainerProps {
   onDismiss: (id: string) => void;
 }
 
+/**
+ * Interactive Bottom-Right Floating Notification Popup Cards.
+ * Shows sender Google avatar, display name, channel badge, message preview, and "查看回覆" action button.
+ */
 export function ChatToastContainer({
   toasts,
   onClickToast,
@@ -17,42 +22,68 @@ export function ChatToastContainer({
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-5 bottom-24 z-40 flex w-80 max-w-[calc(100vw-2.5rem)] flex-col gap-2.5">
+    <div className="pointer-events-none fixed right-5 bottom-24 z-40 flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-3">
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          onClick={() => onClickToast(toast.channelId, toast.id)}
-          className="animate-toast-4s pointer-events-auto flex cursor-pointer items-start gap-3 rounded-2xl border border-white/15 bg-slate-900/75 p-3.5 shadow-2xl backdrop-blur-xl transition hover:bg-slate-900/90"
+          role="status"
+          className="animate-popup-in pointer-events-auto overflow-hidden rounded-2xl border border-indigo-400/35 bg-slate-900/95 p-4 shadow-2xl ring-1 ring-white/10 backdrop-blur-2xl"
         >
-          <div
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
-            style={{ backgroundColor: toast.senderColor }}
-          >
-            <MessageCircle className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-xs font-bold text-white">
-                {toast.senderName}
-              </span>
-              <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-indigo-200">
-                {toast.channelTitle}
-              </span>
+          <div className="flex items-start gap-3">
+            <UserAvatar
+              name={toast.senderName}
+              avatarUrl={toast.senderAvatarUrl}
+              avatarColor={toast.senderColor}
+              sizeClass="h-10 w-10"
+              textClass="text-xs"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {toast.kind === "call" && (
+                    <PhoneIncoming className="h-3.5 w-3.5 shrink-0 animate-pulse text-emerald-400" />
+                  )}
+                  <span className="truncate text-xs font-bold text-white">
+                    {toast.senderName}
+                  </span>
+                </div>
+                <span className="shrink-0 rounded-md bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
+                  {toast.channelTitle}
+                </span>
+              </div>
+
+              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-200">
+                {toast.preview}
+              </p>
+
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => onDismiss(toast.id)}
+                  className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                >
+                  忽略
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onClickToast(toast.channelId, toast.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow transition hover:bg-indigo-500"
+                >
+                  <MessageSquareReply className="h-3.5 w-3.5" />
+                  查看回覆
+                </button>
+              </div>
             </div>
-            <p className="mt-1 line-clamp-2 text-xs text-slate-200">
-              {toast.preview}
-            </p>
+
+            <button
+              type="button"
+              onClick={() => onDismiss(toast.id)}
+              aria-label="關閉通知彈窗"
+              className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDismiss(toast.id);
-            }}
-            className="rounded p-0.5 text-slate-400 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
         </div>
       ))}
     </div>

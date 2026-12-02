@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS public.workspaces (
   max_capacity INT NOT NULL DEFAULT 10 CHECK (max_capacity BETWEEN 1 AND 100),
   poster_url TEXT,
   whiteboard_text TEXT NOT NULL DEFAULT '',
+  floor_style TEXT NOT NULL DEFAULT 'light_tile' CHECK (floor_style IN ('light_tile', 'warm_wood', 'marble')),
+  wall_color TEXT NOT NULL DEFAULT 'pure_white' CHECK (wall_color IN ('pure_white', 'warm_cream', 'matte_gray', 'morandi_blue')),
+  desk_theme TEXT NOT NULL DEFAULT 'natural_oak' CHECK (desk_theme IN ('minimal_white', 'natural_oak', 'dark_walnut')),
+  welcome_banner TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -229,11 +233,12 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel_created
 CREATE INDEX IF NOT EXISTS idx_messages_workspace_created
   ON public.messages (workspace_id, created_at DESC);
 
--- 2.12 Independent 3D Meeting Rooms (multi-room lobby + auto-close when empty)
+-- 2.12 Independent 3D Meeting Rooms (multi-room lobby + dynamic capacity + auto-close when empty)
 CREATE TABLE IF NOT EXISTS public.meeting_rooms (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   workspace_id UUID NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
   name TEXT NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 80),
+  capacity INT NOT NULL DEFAULT 7 CHECK (capacity BETWEEN 2 AND 20),
   created_by UUID REFERENCES public.workspace_members(id) ON DELETE SET NULL,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

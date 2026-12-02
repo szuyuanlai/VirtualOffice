@@ -6,6 +6,7 @@ import { Html } from "@react-three/drei";
 import * as THREE from "three";
 import { formatRoleLabel, getStatusIndicator } from "@/lib/format";
 import type { MemberRole } from "@/types/database";
+import { Mic, MicOff } from "lucide-react";
 
 export interface AvatarMesh3DProps {
   x: number;
@@ -19,6 +20,8 @@ export interface AvatarMesh3DProps {
   isDnd: boolean;
   isSelf: boolean;
   hideHtmlOverlays: boolean;
+  showMicStatus?: boolean;
+  isMicOpen?: boolean;
   onClick?: () => void;
 }
 
@@ -38,6 +41,8 @@ export function AvatarMesh3D({
   isDnd,
   isSelf,
   hideHtmlOverlays,
+  showMicStatus = false,
+  isMicOpen = false,
   onClick,
 }: AvatarMesh3DProps) {
   const groupRef = useRef<THREE.Group | null>(null);
@@ -281,30 +286,50 @@ export function AvatarMesh3D({
         </group>
       )}
 
-      {/* Overhead Floating Name + Unified Status Light (zIndexRange={[10,0]}, hidden when Modal open) */}
+      {/* Overhead Floating Name + Unified Status Light + Optional Translucent Meeting Mic Icon */}
       {!hideHtmlOverlays && (
         <Html
-          position={[0, role === "owner" ? 2.15 : 1.98, 0]}
+          position={[0, role === "owner" ? 2.18 : 2.02, 0]}
           center
           distanceFactor={15}
           zIndexRange={[10, 0]}
           style={{ pointerEvents: "none" }}
         >
           <div className="flex flex-col items-center gap-0.5 select-none">
-            <div className="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-md">
-              <span
-                className={`h-2 w-2 rounded-full ${indicator.dotClass}`}
-              />
-              <span>
-                {displayName}
-                {isSelf ? " (我)" : ""}
-              </span>
-              <span className="rounded bg-white/10 px-1 text-[9px] text-slate-200">
-                {jobTitle?.trim() || formatRoleLabel(role)}
-              </span>
-              {isDnd && (
-                <span className="rounded bg-red-500/25 px-1 text-[9px] text-red-300">
-                  勿擾
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-md">
+                <span
+                  className={`h-2 w-2 rounded-full ${indicator.dotClass}`}
+                />
+                <span>
+                  {displayName}
+                  {isSelf ? " (我)" : ""}
+                </span>
+                <span className="rounded bg-white/10 px-1 text-[9px] text-slate-200">
+                  {jobTitle?.trim() || formatRoleLabel(role)}
+                </span>
+                {isDnd && (
+                  <span className="rounded bg-red-500/25 px-1 text-[9px] text-red-300">
+                    勿擾
+                  </span>
+                )}
+              </div>
+
+              {/* Translucent Meeting Room Microphone Status Badge */}
+              {showMicStatus && (
+                <span
+                  title={isMicOpen ? "開麥中" : "已靜音"}
+                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full border backdrop-blur-sm shadow-sm ${
+                    isMicOpen
+                      ? "border-emerald-400/50 bg-emerald-500/30 text-emerald-300"
+                      : "border-red-400/50 bg-red-500/30 text-red-300"
+                  }`}
+                >
+                  {isMicOpen ? (
+                    <Mic className="h-3.5 w-3.5" />
+                  ) : (
+                    <MicOff className="h-3.5 w-3.5" />
+                  )}
                 </span>
               )}
             </div>

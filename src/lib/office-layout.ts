@@ -35,16 +35,7 @@ export interface ZoneBounds {
   teleportPos: [number, number];
 }
 
-export interface OwnerSuiteBounds {
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  doorZ: number;
-  teleportPos: [number, number];
-}
-
-export interface MeetingDoorAnchor {
+export interface WallDoorAnchor {
   pos: [number, number, number];
   triggerPos: [number, number];
   returnPos: [number, number];
@@ -54,9 +45,9 @@ export interface MeetingDoorAnchor {
 export interface DynamicOfficeLayout {
   desks: DynamicDeskPlacement[];
   departments: DepartmentBand[];
-  ownerSuite: OwnerSuiteBounds;
   lounge: ZoneBounds;
-  meetingDoor: MeetingDoorAnchor;
+  ownerDoor: WallDoorAnchor;
+  meetingDoor: WallDoorAnchor;
   floor: {
     minX: number;
     maxX: number;
@@ -69,8 +60,10 @@ export interface DynamicOfficeLayout {
   };
   northWall: {
     z: number;
+    ownerDoorX: number;
     posterX: number;
     whiteboardX: number;
+    meetingDoorX: number;
   };
 }
 
@@ -86,24 +79,23 @@ export function getSeatIdsForCapacity(maxCapacity: number): SeatId[] {
   return ids;
 }
 
-// Legacy constant kept for quick fallbacks
 export const ALL_SEAT_IDS: SeatId[] = getSeatIdsForCapacity(10);
 
 const EMPLOYEE_DESK_WIDTH = 1.85;
 const EMPLOYEE_DESK_DEPTH = 0.96;
 const MANAGER_DESK_WIDTH = EMPLOYEE_DESK_WIDTH * 2; // Exactly 2x employee desk width (3.7)
 const MANAGER_DESK_DEPTH = 1.05;
-const OWNER_DESK_WIDTH = 3.1;
-const OWNER_DESK_DEPTH = 1.25;
 
 /**
- * Dynamically computes the entire 3D Virtual Office layout:
- * - Northeast Glass-Walled Private Owner Office (`role === 'owner'`)
- * - One dedicated Column per Department with 2x-wide Perpendicular Manager Desk at front
- *   and auto-extending longitudinal Employee Desks behind it
- * - Empty formal seats up to `maxCapacity` displayed cleanly with "空位" nameplates
- * - Shared Lounge Buffer placed South of the deepest department column
- * - Prominent East-Wall Meeting Room Door (replacing the old open meeting room)
+ * Dynamically computes the entire Main 3D Virtual Office layout (v4):
+ * - Unified 4-element North Wall (Left-to-Right):
+ *     [Owner Office Door] | [Company Poster] | [Whiteboard] | [Meeting Room Door]
+ * - Main floor removes the glass Owner box (Owner Suite is now a dedicated independent 3D room!)
+ * - Every department column arranges employee desks in FACE-TO-FACE back-to-back paired islands:
+ *     monitors placed back-to-back along the center spine, chairs on outer left/right facing each other!
+ * - Department Manager sits at the front of their column at a 2x-wide desk oriented 90° perpendicular,
+ *   facing South toward their face-to-face team.
+ * - Shared Lounge sits cleanly South of the deepest department column.
  */
 export function computeDynamicOfficeLayout(
   activeMembers: WorkspaceMember[],
@@ -111,10 +103,6 @@ export function computeDynamicOfficeLayout(
 ): DynamicOfficeLayout {
   const cap = Math.max(1, Math.min(100, Math.floor(maxCapacity || 10)));
   const allSeatIds = getSeatIdsForCapacity(cap);
-
-  const owners = activeMembers
-    .filter((m) => m.role === "owner")
-    .sort((a, b) => a.joined_at.localeCompare(b.joined_at));
 
   const occupiedSeatIds = new Set<string>();
   activeMembers.forEach((m) => {
@@ -144,7 +132,6 @@ export function computeDynamicOfficeLayout(
   // Remaining unoccupied formal seats up to maxCapacity
   const emptySeatIds = allSeatIds.filter((sid) => !occupiedSeatIds.has(sid));
 
-  // Ensure at least one department column exists for open seats
   if (deptMap.size === 0 && emptySeatIds.length > 0) {
     deptMap.set("綜合部", { managers: [], members: [] });
   } else if (emptySeatIds.length > 0 && !deptMap.has("綜合部")) {
@@ -157,19 +144,20 @@ export function computeDynamicOfficeLayout(
     return a.localeCompare(b, "zh-Hant");
   });
 
-  // Layout parameters
-  const colStride = 5.4; // Generous aisle between 3.7-wide perpendicular manager desks
   const deptCount = Math.max(1, deptNames.length);
-  const firstColX = -10.0;
+  const colStride = 5.8; // Generous walking aisle between adjacent paired department islands
+  const totalDeptSpan = (deptCount - 1) * colStride;
+  const firstColX = -totalDeptSpan / 2;
+
   const desks: DynamicDeskPlacement[] = [];
   const departments: DepartmentBand[] = [];
 
-  const northWallZ = -10.2;
-  const managerStartZ = -4.8;
-  const empStartZ = -1.7;
-  const empRowStride = 2.45;
+  const northWallZ = -10.8;
+  const managerStartZ = -5.1;
+  const empStartZ = -2.25;
+  const empRowStride = 2.18;
 
-  let deepestDeptZ = 2.2;
+  let deepestDeptZ = 2.4;
 
   deptNames.forEach((deptName, colIdx) => {
     const colX = firstColX + colIdx * colStride;
@@ -177,11 +165,11 @@ export function computeDynamicOfficeLayout(
 
     let localMaxZ = 1.6;
 
-    // 1. Place Department Manager(s) at the very front of the column
-    //    Width = 2x employee desk, placed horizontally East-West (rotationY = 0),
-    //    90° perpendicular to the longitudinal employee desks behind them, facing South (+Z) toward team!
+    // 1. Department Manager(s) at the very front of the column
+    //    Width = 2x employee desk (3.7), oriented horizontally East-West (rotationY = 0),
+    //    facing South (+Z) directly overlooking the face-to-face team!
     group.managers.forEach((mgr, mIdx) => {
-      const mz = managerStartZ - mIdx * 2.4;
+      const mz = managerStartZ - mIdx * 2.35;
       desks.push({
         key: `mgr-${mgr.id}`,
         seatId: mgr.seat_id,
@@ -191,59 +179,39 @@ export function computeDynamicOfficeLayout(
         deskPos: [colX, 0, mz],
         chairPos: [colX, 0, mz - 1.05],
         spawnPos: [colX, mz - 1.2],
-        rotationY: 0, // Facing South toward employees
+        rotationY: 0,
         width: MANAGER_DESK_WIDTH,
         depth: MANAGER_DESK_DEPTH,
       });
     });
 
-    // 2. Place Employee Desks extending Southward along this department column
-    //    Oriented 90° perpendicular (rotationY = Math.PI / 2) to the manager desk!
+    // 2. Face-to-Face Paired Employee Desks extending Southward along this department column:
+    //    - Back edges & monitors touch along center spine `colX` (ex = colX ± 0.50)
+    //    - Left employee sits on West outer side (cx = colX - 1.50), facing East (+X)
+    //    - Right employee sits on East outer side (cx = colX + 1.50), facing West (-X)
     const empItems: { seatId: SeatId | null; member: WorkspaceMember | null }[] =
       group.members.map((m) => ({ seatId: m.seat_id, member: m }));
 
-    // Append empty formal seats to the '綜合部' column (splitting evenly if huge)
     if (deptName === "綜合部" && emptySeatIds.length > 0) {
       emptySeatIds.forEach((sid) => {
         empItems.push({ seatId: sid, member: null });
       });
     }
 
-    // If a single department (especially empty seats at capacity 20/30) has > 6 items,
-    // arrange into twin longitudinal sub-rows under the column banner so floor stays well-proportioned!
-    const useTwinSubColumns = empItems.length > 6;
-
     empItems.forEach((item, idx) => {
-      let ex: number;
-      let ez: number;
-      let cx: number;
-      let sx: number;
-      let rotY: number;
+      const isLeftSide = idx % 2 === 0;
+      const row = Math.floor(idx / 2);
+      const ez = empStartZ + row * empRowStride;
 
-      if (useTwinSubColumns) {
-        const isLeftSub = idx % 2 === 0;
-        const row = Math.floor(idx / 2);
-        ez = empStartZ + row * empRowStride;
-        if (isLeftSub) {
-          ex = colX - 1.15;
-          cx = colX - 0.35;
-          sx = colX - 0.2;
-          rotY = Math.PI / 2; // Facing East toward aisle (90° to manager)
-        } else {
-          ex = colX + 1.15;
-          cx = colX + 0.35;
-          sx = colX + 0.2;
-          rotY = -Math.PI / 2; // Facing West toward aisle (90° to manager)
-        }
-      } else {
-        ez = empStartZ + idx * empRowStride;
-        ex = colX - 0.45;
-        cx = colX + 0.55;
-        sx = colX + 0.72;
-        rotY = Math.PI / 2; // 90° perpendicular to horizontal Manager desk
-      }
+      // In DeskUnit3D local space: monitor is at -Z (back) facing +Z (chair side).
+      // rotationY = -Math.PI / 2 rotates local -Z -> +X (center spine) and local +Z -> -X (West outer chair).
+      // rotationY = +Math.PI / 2 rotates local -Z -> -X (center spine) and local +Z -> +X (East outer chair).
+      const ex = isLeftSide ? colX - 0.50 : colX + 0.50;
+      const cx = isLeftSide ? colX - 1.50 : colX + 1.50;
+      const sx = isLeftSide ? colX - 1.62 : colX + 1.62;
+      const rotY = isLeftSide ? -Math.PI / 2 : Math.PI / 2;
 
-      localMaxZ = Math.max(localMaxZ, ez + 1.35);
+      localMaxZ = Math.max(localMaxZ, ez + 1.25);
 
       desks.push({
         key: item.member ? `emp-${item.member.id}` : `empty-${item.seatId}`,
@@ -267,60 +235,29 @@ export function computeDynamicOfficeLayout(
       centerX: colX,
       minX: colX - 2.35,
       maxX: colX + 2.35,
-      minZ: managerStartZ - 1.85,
-      maxZ: localMaxZ + 0.4,
+      minZ: managerStartZ - 1.8,
+      maxZ: localMaxZ + 0.45,
     });
   });
 
-  // 3. Northeast Glass-Walled Private Owner Office (老闆專屬獨立辦公室)
-  const lastDeptRightX =
-    firstColX + (deptCount - 1) * colStride + 2.4;
-  const ownerSuiteMinX = Math.max(4.6, lastDeptRightX + 1.6);
-  const ownerSuiteWidth = Math.max(6.8, owners.length * 4.2 + 2.4);
-  const ownerSuiteMaxX = ownerSuiteMinX + ownerSuiteWidth;
-  const ownerSuiteMinZ = -9.4;
-  const ownerSuiteMaxZ = -2.6;
-  const ownerCenterX = (ownerSuiteMinX + ownerSuiteMaxX) / 2;
+  // Floor dimensions: always wide enough (>= 24.8) to host the 4-element North Wall cleanly
+  const minHalfWidth = 12.6;
+  const deptHalfWidth =
+    deptCount > 0 ? totalDeptSpan / 2 + 4.4 : minHalfWidth;
+  const halfWidth = Math.max(minHalfWidth, deptHalfWidth);
 
-  const ownerList = owners.length > 0 ? owners : [null];
-  ownerList.forEach((owner, idx) => {
-    const offset = (idx - (ownerList.length - 1) / 2) * 3.9;
-    const ox = ownerCenterX + offset;
-    const oz = -6.0;
-    desks.push({
-      key: owner ? `owner-${owner.id}` : "owner-suite-empty",
-      seatId: owner?.seat_id ?? null,
-      member: owner,
-      variant: "owner",
-      department: "老闆獨立辦公室",
-      deskPos: [ox, 0, oz],
-      chairPos: [ox, 0, oz - 1.15],
-      spawnPos: [ox, oz - 1.3],
-      rotationY: 0,
-      width: OWNER_DESK_WIDTH,
-      depth: OWNER_DESK_DEPTH,
-    });
-  });
-
-  const ownerSuite: OwnerSuiteBounds = {
-    minX: ownerSuiteMinX,
-    maxX: ownerSuiteMaxX,
-    minZ: ownerSuiteMinZ,
-    maxZ: ownerSuiteMaxZ,
-    doorZ: -4.2,
-    teleportPos: [ownerCenterX, -4.2],
-  };
-
-  // 4. Shared Lounge Buffer Area placed cleanly South of deepest department column
-  const loungeMinZ = deepestDeptZ + 1.6;
+  const loungeMinZ = deepestDeptZ + 1.7;
   const loungeMaxZ = loungeMinZ + 5.6;
-  const floorMinX = firstColX - 4.2;
-  const floorMaxX = ownerSuiteMaxX + 1.6;
+
+  const floorMinX = -halfWidth;
+  const floorMaxX = halfWidth;
   const floorMinZ = northWallZ;
   const floorMaxZ = loungeMaxZ + 1.4;
+  const centerX = (floorMinX + floorMaxX) / 2;
 
-  const loungeMinX = floorMinX + 1.4;
-  const loungeMaxX = Math.max(ownerSuiteMinX - 1.4, loungeMinX + 11.5);
+  // Shared Lounge Buffer Area placed cleanly South of deepest department column
+  const loungeMinX = Math.max(floorMinX + 1.5, centerX - 9.5);
+  const loungeMaxX = Math.min(floorMaxX - 1.5, centerX + 9.5);
   const lounge: ZoneBounds = {
     id: "lounge",
     label: "共享流動工位區 (Lounge)",
@@ -331,23 +268,32 @@ export function computeDynamicOfficeLayout(
     teleportPos: [(loungeMinX + loungeMaxX) / 2, loungeMinZ + 2.8],
   };
 
-  // 5. East-Wall Prominent Meeting Room Door (South of Owner Suite)
-  const doorZ = Math.max(1.2, (ownerSuiteMaxZ + loungeMinZ) / 2);
-  const meetingDoor: MeetingDoorAnchor = {
-    pos: [floorMaxX - 0.16, 0, doorZ],
-    triggerPos: [floorMaxX - 1.35, doorZ],
-    returnPos: [floorMaxX - 3.3, doorZ],
-    rotationY: -Math.PI / 2,
+  // Unified North Feature Wall Layout (strictly Left-to-Right):
+  //   [Owner Office Door] | [Company Poster] | [Whiteboard] | [Meeting Room Door]
+  const ownerDoorX = centerX - 9.0;
+  const posterX = centerX - 3.15;
+  const whiteboardX = centerX + 3.15;
+  const meetingDoorX = centerX + 9.0;
+
+  const ownerDoor: WallDoorAnchor = {
+    pos: [ownerDoorX, 0, northWallZ + 0.16],
+    triggerPos: [ownerDoorX, northWallZ + 1.3],
+    returnPos: [ownerDoorX, northWallZ + 3.05],
+    rotationY: 0,
   };
 
-  // Center North Wall Poster Frame & Whiteboard cleanly above the open work floor
-  const openWallCenterX = (floorMinX + ownerSuiteMinX) / 2;
+  const meetingDoor: WallDoorAnchor = {
+    pos: [meetingDoorX, 0, northWallZ + 0.16],
+    triggerPos: [meetingDoorX, northWallZ + 1.3],
+    returnPos: [meetingDoorX, northWallZ + 3.05],
+    rotationY: 0,
+  };
 
   return {
     desks,
     departments,
-    ownerSuite,
     lounge,
+    ownerDoor,
     meetingDoor,
     floor: {
       minX: floorMinX,
@@ -356,13 +302,15 @@ export function computeDynamicOfficeLayout(
       maxZ: floorMaxZ,
       width: floorMaxX - floorMinX,
       depth: floorMaxZ - floorMinZ,
-      centerX: (floorMinX + floorMaxX) / 2,
+      centerX,
       centerZ: (floorMinZ + floorMaxZ) / 2,
     },
     northWall: {
       z: northWallZ,
-      posterX: openWallCenterX - 3.15,
-      whiteboardX: openWallCenterX + 3.15,
+      ownerDoorX,
+      posterX,
+      whiteboardX,
+      meetingDoorX,
     },
   };
 }
@@ -371,11 +319,13 @@ export function getMemberSpawnPosition(
   layout: DynamicOfficeLayout,
   member: WorkspaceMember
 ): [number, number] {
+  if (member.role === "owner") {
+    return layout.ownerDoor.returnPos;
+  }
   const desk = layout.desks.find((d) => d.member?.id === member.id);
   if (desk) {
     return desk.spawnPos;
   }
-  // Spread Lounge members smoothly inside the dynamic Lounge area
   let hash = 0;
   for (let i = 0; i < member.id.length; i += 1) {
     hash = (hash * 31 + member.id.charCodeAt(i)) % 1000;
@@ -394,19 +344,13 @@ export function detectDynamicZone(
   layout: DynamicOfficeLayout,
   x: number,
   z: number,
-  inMeetingRoom: boolean
+  inMeetingRoom: boolean,
+  inOwnerOffice = false
 ): OfficeZone {
   if (inMeetingRoom) return "meeting_room";
+  if (inOwnerOffice) return "owner_office";
 
-  const { ownerSuite, lounge } = layout;
-  if (
-    x >= ownerSuite.minX &&
-    x <= ownerSuite.maxX &&
-    z >= ownerSuite.minZ &&
-    z <= ownerSuite.maxZ
-  ) {
-    return "owner_office";
-  }
+  const { lounge } = layout;
   if (
     x >= lounge.minX &&
     x <= lounge.maxX &&
@@ -430,7 +374,7 @@ export function clampDynamicPosition(
   x: number,
   z: number
 ): [number, number] {
-  const pad = 0.8;
+  const pad = 0.85;
   return [
     Math.max(layout.floor.minX + pad, Math.min(layout.floor.maxX - pad, x)),
     Math.max(layout.floor.minZ + pad, Math.min(layout.floor.maxZ - pad, z)),
@@ -442,12 +386,116 @@ export function formatZoneLabel(zone: OfficeZone): string {
     case "desk":
       return "部門辦公區";
     case "owner_office":
-      return "老闆獨立辦公室";
+      return "老闆專屬辦公室";
     case "lounge":
       return "共享流動工位區";
     case "meeting_room":
       return "獨立會議室";
     case "hallway":
-      return "走廊通道";
+    default:
+      return "大廳走道";
   }
+}
+
+export interface MeetingChairSlot {
+  index: number;
+  x: number;
+  z: number;
+  rotY: number;
+  label: string;
+  isHead?: boolean;
+}
+
+export interface MeetingRoomLayoutSpec {
+  capacity: number;
+  tableWidth: number;
+  tableLength: number;
+  tableCenterZ: number;
+  roomWidth: number;
+  roomDepth: number;
+  northWallZ: number;
+  southWallZ: number;
+  roomCenterZ: number;
+  exitDoor: {
+    pos: [number, number, number];
+    triggerPos: [number, number];
+    returnPos: [number, number];
+  };
+  chairs: MeetingChairSlot[];
+}
+
+/**
+ * Dynamically computes the Meeting Room table length, room bounds, left-wall exit door,
+ * and chair slots from `capacity`:
+ * - Odd capacity (e.g. 7): floor((N-1)/2) left + floor((N-1)/2) right + 1 head chair at far end (+Z)
+ *   -> 7 people = 3 left + 3 right + 1 head (3+3+1)!
+ * - Even capacity (e.g. 4, 6, 8, 10, 12): N/2 left + N/2 right symmetric!
+ */
+export function computeMeetingRoomLayout(
+  capacity = 7
+): MeetingRoomLayoutSpec {
+  const cap = Math.max(2, Math.min(20, Math.floor(capacity || 7)));
+  const isOdd = cap % 2 === 1;
+  const sideCount = isOdd ? Math.floor((cap - 1) / 2) : cap / 2;
+
+  const chairSpacing = 1.65;
+  const tableWidth = 3.2;
+  const tableLength = Math.max(3.6, sideCount * chairSpacing + 1.15);
+  const tableCenterZ = 0.65;
+
+  const startZ = tableCenterZ - ((sideCount - 1) * chairSpacing) / 2;
+  const chairs: MeetingChairSlot[] = [];
+
+  for (let i = 0; i < sideCount; i += 1) {
+    const cz = startZ + i * chairSpacing;
+    chairs.push({
+      index: chairs.length,
+      x: -(tableWidth / 2 + 0.85),
+      z: cz,
+      rotY: Math.PI / 2,
+      label: `左側 ${i + 1} 號位`,
+    });
+    chairs.push({
+      index: chairs.length,
+      x: tableWidth / 2 + 0.85,
+      z: cz,
+      rotY: -Math.PI / 2,
+      label: `右側 ${i + 1} 號位`,
+    });
+  }
+
+  if (isOdd) {
+    chairs.push({
+      index: chairs.length,
+      x: 0,
+      z: tableCenterZ + tableLength / 2 + 0.92,
+      rotY: Math.PI,
+      label: "會議主位",
+      isHead: true,
+    });
+  }
+
+  const roomWidth = 15.6;
+  const northWallZ = Math.min(-6.4, tableCenterZ - tableLength / 2 - 3.6);
+  const southWallZ = Math.max(6.8, tableCenterZ + tableLength / 2 + 3.2);
+  const roomDepth = southWallZ - northWallZ;
+  const roomCenterZ = (northWallZ + southWallZ) / 2;
+
+  return {
+    capacity: cap,
+    tableWidth,
+    tableLength,
+    tableCenterZ,
+    roomWidth,
+    roomDepth,
+    northWallZ,
+    southWallZ,
+    roomCenterZ,
+    exitDoor: {
+      pos: [-roomWidth / 2 + 0.16, 0, tableCenterZ],
+      triggerPos: [-roomWidth / 2 + 1.45, tableCenterZ],
+      returnPos: [-roomWidth / 2 + 3.1, tableCenterZ],
+    },
+    chairs,
+  };
 }

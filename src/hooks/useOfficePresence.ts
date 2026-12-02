@@ -19,9 +19,11 @@ interface UseOfficePresenceParams {
   position: [number, number];
   zone: OfficeZone;
   activeMeetingRoomId: string | null;
+  meetingSeatIndex?: number | null;
   isDnd: boolean;
   statusNote: string;
   inMeetingAudio: boolean;
+  meetingMuted?: boolean;
   isSharingScreen: boolean;
 }
 
@@ -34,9 +36,11 @@ export function useOfficePresence({
   position,
   zone,
   activeMeetingRoomId,
+  meetingSeatIndex = null,
   isDnd,
   statusNote,
   inMeetingAudio,
+  meetingMuted = false,
   isSharingScreen,
 }: UseOfficePresenceParams) {
   const supabase = useMemo(() => createClient(), []);
@@ -70,10 +74,12 @@ export function useOfficePresence({
       z: Number(position[1].toFixed(2)),
       zone,
       activeMeetingRoomId,
+      meetingSeatIndex,
       status: computeStatus(),
       statusNote,
       isDnd,
       inMeetingAudio,
+      meetingMuted,
       isSharingScreen,
       updatedAt: Date.now(),
     };
@@ -94,6 +100,8 @@ export function useOfficePresence({
     inMeetingAudio,
     isDnd,
     isSharingScreen,
+    meetingMuted,
+    meetingSeatIndex,
     outfitColor,
     position,
     statusNote,

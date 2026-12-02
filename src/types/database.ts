@@ -5,6 +5,9 @@ export type ChannelType = "direct" | "group";
 export type MessageType = "text" | "image" | "video" | "file" | "audio";
 export type OfficeZone = "desk" | "owner_office" | "lounge" | "meeting_room" | "hallway";
 export type PresenceStatus = "online" | "dnd" | "away" | "in_meeting";
+export type FloorStyle = "light_tile" | "warm_wood" | "marble";
+export type WallColor = "pure_white" | "warm_cream" | "matte_gray" | "morandi_blue";
+export type DeskTheme = "minimal_white" | "natural_oak" | "dark_walnut";
 
 // Dynamic seat IDs supporting scalable office capacity (e.g. SEAT-01 .. SEAT-30+)
 export type SeatId = string;
@@ -13,6 +16,7 @@ export interface MeetingRoom {
   id: string;
   workspace_id: string;
   name: string;
+  capacity?: number;
   created_by: string | null;
   is_active: boolean;
   created_at: string;
@@ -38,6 +42,10 @@ export interface Workspace {
   max_capacity?: number;
   poster_url?: string | null;
   whiteboard_text?: string;
+  floor_style?: FloorStyle;
+  wall_color?: WallColor;
+  desk_theme?: DeskTheme;
+  welcome_banner?: string;
   created_at: string;
   updated_at: string;
 }
@@ -160,10 +168,12 @@ export interface PresenceUserState {
   z: number;
   zone: OfficeZone;
   activeMeetingRoomId: string | null;
+  meetingSeatIndex?: number | null;
   status: PresenceStatus;
   statusNote: string;
   isDnd: boolean;
   inMeetingAudio: boolean;
+  meetingMuted?: boolean;
   isSharingScreen: boolean;
   updatedAt: number;
 }
@@ -174,6 +184,8 @@ export interface ToastMessage {
   channelTitle: string;
   senderName: string;
   senderColor: string;
+  senderAvatarUrl?: string | null;
   preview: string;
+  kind?: "message" | "call";
   createdAt: number;
 }

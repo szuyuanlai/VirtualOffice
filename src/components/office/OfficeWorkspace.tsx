@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { performSafeLogout } from "@/lib/auth-client";
 import {
   computeDynamicOfficeLayout,
+  computeMeetingRoomLayout,
   detectDynamicZone,
   formatZoneLabel,
   getMemberSpawnPosition,
@@ -28,12 +29,12 @@ import {
   setNotificationUserEnabled,
   startCallRingtoneLoop,
   unlockAudioOnFirstGesture,
-  type DesktopNotificationPermission,
 } from "@/lib/notifications";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import { HudToolbar } from "./HudToolbar";
 import { VirtualDeskModal } from "./VirtualDeskModal";
 import { WardrobeModal } from "./WardrobeModal";
+import { OwnerCustomizationModal } from "./OwnerCustomizationModal";
 import { ColleagueActionPopover } from "./ColleagueActionPopover";
 import { ClockedOutOverlay } from "./ClockedOutOverlay";
 import { AttendanceHistoryModal } from "./AttendanceHistoryModal";
@@ -49,10 +50,10 @@ import type {
   WorkspaceMember,
 } from "@/types/database";
 import {
+  AlertTriangle,
   Armchair,
   Bell,
   BellOff,
-  BellRing,
   Building2,
   Check,
   Copy,
@@ -61,6 +62,7 @@ import {
   Loader2,
   LogOut,
   MapPin,
+  Palette,
   Presentation,
   Sparkles,
   Users,
@@ -93,6 +95,26 @@ const MeetingRoomScene3D = dynamic(
     ),
   }
 );
+
+const OwnerOfficeScene3D = dynamic(
+  () => import("./OwnerOfficeScene3D").then((m) => m.OwnerOfficeScene3D),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-slate-950 text-slate-400">
+        <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
+        <p className="text-xs">正在進入老闆專屬獨立辦公室...</p>
+      </div>
+    ),
+  }
+);
+
+interface StatusPopupAlert {
+  id: number;
+  tone: "info" | "warning" | "danger";
+  title: string;
+  message: string;
+}
 
 interface OfficeWorkspaceProps {
   workspace: Workspace;
@@ -132,13 +154,13 @@ export function OfficeWorkspace({
   const workspaceCapacity =
     activeWorkspace.max_capacity ?? activeWorkspace.max_seats ?? 10;
 
-  // Dynamic programmatic 3D Office Layout (department columns, 2x perpendicular manager desks, private owner office)
+  // Dynamic programmatic 3D Office Layout (face-to-face paired desks, 2x perpendicular manager desks, 4-element North wall)
   const layout = useMemo(
     () => computeDynamicOfficeLayout(activeMembers, workspaceCapacity),
     [activeMembers, workspaceCapacity]
   );
 
-  // Spatial position & teleport
+  // Main Office Spatial position & teleport
   const [myPosition, setMyPosition] = useState<[number, number]>(() => {
     const initActive = initialMembers.filter((m) => m.status === "active");
     const initLayout = computeDynamicOfficeLayout(
@@ -181,11 +203,21 @@ export function OfficeWorkspace({
     initialCurrentMember.outfit_color || "#3b82f6"
   );
 
-  // Multi-room Meeting System State
+  // Independent Owner Private Office State
+  const [inOwnerOffice, setInOwnerOffice] = useState(false);
+  const [ownerCustomModalOpen, setOwnerCustomModalOpen] = useState(false);
+
+  // Multi-room Meeting System State (with click-to-sit seat index & leave confirm modal)
   const [meetingRooms, setMeetingRooms] = useState<MeetingRoom[]>([]);
   const [meetingLobbyOpen, setMeetingLobbyOpen] = useState(false);
   const [activeMeetingRoom, setActiveMeetingRoom] =
     useState<MeetingRoom | null>(null);
+  const [myMeetingSeatIndex, setMyMeetingSeatIndex] = useState<number | null>(
+    null
+  );
+  const [myMeetingPos, setMyMeetingPos] = useState<[number, number]>([0, 2]);
+  const [meetingTeleportSeq, setMeetingTeleportSeq] = useState(0);
+  const [leaveMeetingConfirmOpen, setLeaveMeetingConfirmOpen] = useState(false);
   const [leavingMeeting, setLeavingMeeting] = useState(false);
 
   // Modals & Drawers
@@ -198,10 +230,35 @@ export function OfficeWorkspace({
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
   const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
 
-  // Desktop Notification Permission + Local User ON/OFF Toggle (synced to localStorage)
-  const [notifPermission, setNotifPermission] =
-    useState<DesktopNotificationPermission>("unsupported");
+  // Popup Notification Toggle State (localStorage persisted) + Status Popup Alert
   const [notifEnabled, setNotifEnabled] = useState(true);
+  const [statusPopupAlert, setStatusPopupAlert] =
+    useState<StatusPopupAlert | null>(null);
+  const statusPopupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  const showStatusPopup = useCallback(
+    (tone: "info" | "warning" | "danger", title: string, message: string) => {
+      if (statusPopupTimerRef.current) {
+        clearTimeout(statusPopupTimerRef.current);
+      }
+      const id = Date.now();
+      setStatusPopupAlert({ id, tone, title, message });
+      statusPopupTimerRef.current = setTimeout(() => {
+        setStatusPopupAlert((prev) => (prev?.id === id ? null : prev));
+      }, 2600);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (statusPopupTimerRef.current) {
+        clearTimeout(statusPopupTimerRef.current);
+      }
+    };
+  }, []);
 
   const [welcomeCreds, setWelcomeCreds] = useState<{
     workspace_id: string;
@@ -245,9 +302,10 @@ export function OfficeWorkspace({
         layout,
         myPosition[0],
         myPosition[1],
-        Boolean(activeMeetingRoom)
+        Boolean(activeMeetingRoom),
+        inOwnerOffice
       ),
-    [activeMeetingRoom, layout, myPosition]
+    [activeMeetingRoom, inOwnerOffice, layout, myPosition]
   );
 
   // WebRTC Voice & Independent Meeting Room Projection Engine
@@ -259,53 +317,55 @@ export function OfficeWorkspace({
     activeMeetingRoomId: activeMeetingRoom?.id ?? null,
   });
 
-  // Realtime Spatial Presence Engine
+  // Realtime Spatial Presence Engine (syncs main-office coords OR meeting room chair/coords + mic mute state)
   const { peers, onlineList } = useOfficePresence({
     workspaceId: activeWorkspace.id,
     currentMember,
     authAvatarUrl,
     outfitColor: myOutfitColor,
     isClockedIn: isClockedIn && !isLoggingOut,
-    position: myPosition,
+    position: activeMeetingRoom ? myMeetingPos : myPosition,
     zone: currentZone,
     activeMeetingRoomId: activeMeetingRoom?.id ?? null,
+    meetingSeatIndex: activeMeetingRoom ? myMeetingSeatIndex : null,
     isDnd,
     statusNote,
     inMeetingAudio: webrtc.inMeetingAudio,
+    meetingMuted: webrtc.meetingMuted,
     isSharingScreen: Boolean(webrtc.localScreenStream),
   });
 
-  // Sync initial desktop notification permission, localStorage ON/OFF toggle & unlock Web AudioContext
+  // Sync initial popup notification preference & unlock Web AudioContext
   useEffect(() => {
-    setNotifPermission(getDesktopNotificationPermission());
     setNotifEnabled(getNotificationUserEnabled());
     return unlockAudioOnFirstGesture();
   }, []);
 
-  const handleToggleDesktopNotification = useCallback(async () => {
-    if (notifPermission === "unsupported" || notifPermission === "denied") {
-      return;
-    }
-    if (notifPermission === "default") {
-      const perm = await requestDesktopNotificationPermission();
-      setNotifPermission(perm);
-      if (perm === "granted") {
-        setNotifEnabled(true);
-        setNotificationUserEnabled(true);
-        playMessageChime();
-      }
-      return;
-    }
-    // Already granted -> allow freely toggling ON / OFF persisted in localStorage
+  const handleTogglePopupNotification = useCallback(async () => {
     const nextEnabled = !notifEnabled;
     setNotifEnabled(nextEnabled);
     setNotificationUserEnabled(nextEnabled);
+
     if (nextEnabled) {
       playMessageChime();
+      showStatusPopup(
+        "info",
+        "彈窗通知已開啟",
+        "已開啟彈窗通知，收到訊息將即時跳出提醒"
+      );
+      if (getDesktopNotificationPermission() === "default") {
+        void requestDesktopNotificationPermission();
+      }
+    } else {
+      showStatusPopup(
+        "danger",
+        "彈窗通知已關閉",
+        "已關閉彈窗通知，將不會跳出新訊息浮窗提醒"
+      );
     }
-  }, [notifEnabled, notifPermission]);
+  }, [notifEnabled, showStatusPopup]);
 
-  // Multimedia Chat & Unread Toast / Background Desktop Notification Engine
+  // Multimedia Chat & Floating Interactive Popup Notification Engine
   const chat = useChatSystem({
     workspaceId: activeWorkspace.id,
     currentMember,
@@ -337,7 +397,7 @@ export function OfficeWorkspace({
   const allMembersLatestRef = useRef(allMembers);
   allMembersLatestRef.current = allMembers;
 
-  // Synthesized incoming call ringtone + high-priority background desktop call notification (respects DND)
+  // Synthesized incoming call ringtone + desktop call notification (respects DND & popup toggle)
   useEffect(() => {
     const incoming = webrtc.incomingCall;
     if (!incoming || isDnd) return;
@@ -345,7 +405,11 @@ export function OfficeWorkspace({
     const stopRingtone = startCallRingtoneLoop();
     let callDesktopNotif: Notification | null = null;
 
-    if (typeof document !== "undefined" && document.hidden) {
+    if (
+      typeof document !== "undefined" &&
+      document.hidden &&
+      getNotificationUserEnabled()
+    ) {
       const callerAvatar =
         peersLatestRef.current[incoming.fromMemberId]?.avatarUrl ||
         allMembersLatestRef.current.find((m) => m.id === incoming.fromMemberId)
@@ -360,6 +424,7 @@ export function OfficeWorkspace({
           setDeskTargetId(null);
           setWardrobeOpen(false);
           setMeetingLobbyOpen(false);
+          setOwnerCustomModalOpen(false);
         },
       });
     }
@@ -370,15 +435,27 @@ export function OfficeWorkspace({
     };
   }, [isDnd, webrtc.incomingCall]);
 
-  // Active attendees inside the current independent Meeting Room (with instant self fallback)
+  // Active attendees inside the current independent Meeting Room (with instant self fallback + live mic state)
   const meetingRoomPeers = useMemo<PresenceUserState[]>(() => {
     if (!activeMeetingRoom) return [];
-    const inRoom = onlineList.filter(
-      (p) => p.activeMeetingRoomId === activeMeetingRoom.id
-    );
+    const inRoom = onlineList
+      .filter((p) => p.activeMeetingRoomId === activeMeetingRoom.id)
+      .map((p) =>
+        p.memberId === currentMember.id
+          ? {
+              ...p,
+              meetingSeatIndex: myMeetingSeatIndex,
+              inMeetingAudio: webrtc.inMeetingAudio,
+              meetingMuted: webrtc.meetingMuted,
+              isSharingScreen: Boolean(webrtc.localScreenStream),
+            }
+          : p
+      );
+
     if (inRoom.some((p) => p.memberId === currentMember.id)) {
       return inRoom;
     }
+
     const selfExisting = onlineList.find(
       (p) => p.memberId === currentMember.id
     );
@@ -387,6 +464,10 @@ export function OfficeWorkspace({
           ...selfExisting,
           zone: "meeting_room",
           activeMeetingRoomId: activeMeetingRoom.id,
+          meetingSeatIndex: myMeetingSeatIndex,
+          inMeetingAudio: webrtc.inMeetingAudio,
+          meetingMuted: webrtc.meetingMuted,
+          isSharingScreen: Boolean(webrtc.localScreenStream),
         }
       : {
           memberId: currentMember.id,
@@ -399,14 +480,16 @@ export function OfficeWorkspace({
           avatarUrl: currentMember.profiles?.avatar_url || authAvatarUrl || null,
           outfitColor: myOutfitColor,
           seatId: currentMember.seat_id,
-          x: myPosition[0],
-          z: myPosition[1],
+          x: myMeetingPos[0],
+          z: myMeetingPos[1],
           zone: "meeting_room",
           activeMeetingRoomId: activeMeetingRoom.id,
+          meetingSeatIndex: myMeetingSeatIndex,
           status: isDnd ? "dnd" : "online",
           isDnd,
           statusNote,
           inMeetingAudio: webrtc.inMeetingAudio,
+          meetingMuted: webrtc.meetingMuted,
           isSharingScreen: Boolean(webrtc.localScreenStream),
           updatedAt: Date.now(),
         };
@@ -424,12 +507,14 @@ export function OfficeWorkspace({
     currentMember.seat_id,
     currentMember.user_id,
     isDnd,
+    myMeetingPos,
+    myMeetingSeatIndex,
     myOutfitColor,
-    myPosition,
     onlineList,
     statusNote,
     webrtc.inMeetingAudio,
     webrtc.localScreenStream,
+    webrtc.meetingMuted,
   ]);
 
   // Reload active meeting rooms helper
@@ -474,7 +559,7 @@ export function OfficeWorkspace({
     void refreshMeetingRooms();
   }, [refreshMeetingRooms]);
 
-  // Realtime sync of workspace_members, workspaces, meeting_rooms + Soft Offboarding Forced Disconnect
+  // Realtime sync of workspace_members, workspaces (decor/poster/whiteboard/capacity), meeting_rooms + Soft Offboarding
   useEffect(() => {
     const dbChannel = supabase
       .channel(`office-members-${workspace.id}`)
@@ -529,10 +614,7 @@ export function OfficeWorkspace({
         },
         (payload) => {
           const updatedRoom = payload.new as Partial<MeetingRoom> | undefined;
-          if (
-            updatedRoom?.id &&
-            updatedRoom.is_active === false
-          ) {
+          if (updatedRoom?.id && updatedRoom.is_active === false) {
             setActiveMeetingRoom((prev) =>
               prev?.id === updatedRoom.id ? null : prev
             );
@@ -616,7 +698,7 @@ export function OfficeWorkspace({
     [currentMember.id, supabase]
   );
 
-  // Enter an independent 3D Meeting Room (auto-updates status to 開會中)
+  // Enter an independent 3D Meeting Room (picks first unoccupied chair + sets status to 開會中)
   const handleEnterMeetingRoom = useCallback(
     (room: MeetingRoom) => {
       if (activeMeetingRoom && activeMeetingRoom.id !== room.id) {
@@ -624,7 +706,29 @@ export function OfficeWorkspace({
         void webrtc.stopScreenShare();
         void closeMeetingRoomIfEmpty(activeMeetingRoom.id);
       }
+      setInOwnerOffice(false);
+      setOwnerCustomModalOpen(false);
       setMeetingLobbyOpen(false);
+      setLeaveMeetingConfirmOpen(false);
+
+      const roomSpec = computeMeetingRoomLayout(room.capacity ?? 7);
+      const takenSeats = new Set<number>();
+      Object.values(peersLatestRef.current).forEach((p) => {
+        if (
+          p.memberId !== currentMember.id &&
+          p.activeMeetingRoomId === room.id &&
+          typeof p.meetingSeatIndex === "number"
+        ) {
+          takenSeats.add(p.meetingSeatIndex);
+        }
+      });
+      const initialChair =
+        roomSpec.chairs.find((c) => !takenSeats.has(c.index)) ??
+        roomSpec.chairs[0];
+
+      setMyMeetingSeatIndex(initialChair.index);
+      setMyMeetingPos([initialChair.x, initialChair.z]);
+      setMeetingTeleportSeq((s) => s + 1);
       setActiveMeetingRoom(room);
       setMeetingRooms((prev) =>
         prev.some((r) => r.id === room.id) ? prev : [...prev, room]
@@ -634,6 +738,7 @@ export function OfficeWorkspace({
     [
       activeMeetingRoom,
       closeMeetingRoomIfEmpty,
+      currentMember.id,
       handleUpdateStatus,
       isDnd,
       webrtc,
@@ -646,11 +751,13 @@ export function OfficeWorkspace({
       if (!activeMeetingRoom || leavingMeeting) return;
       const roomToLeave = activeMeetingRoom;
       setLeavingMeeting(true);
+      setLeaveMeetingConfirmOpen(false);
       try {
         webrtc.leaveMeetingAudio();
         await webrtc.stopScreenShare();
         await closeMeetingRoomIfEmpty(roomToLeave.id);
         setActiveMeetingRoom(null);
+        setMyMeetingSeatIndex(null);
         await handleUpdateStatus("在線工作中", isDnd);
         setMyPosition(customReturnPos ?? layout.meetingDoor.returnPos);
         setTeleportSeq((s) => s + 1);
@@ -668,6 +775,37 @@ export function OfficeWorkspace({
       webrtc,
     ]
   );
+
+  const handleCancelLeaveMeeting = useCallback(() => {
+    setLeaveMeetingConfirmOpen(false);
+    if (activeMeetingRoom && myMeetingSeatIndex === null) {
+      const roomSpec = computeMeetingRoomLayout(activeMeetingRoom.capacity ?? 7);
+      setMyMeetingPos(roomSpec.exitDoor.returnPos);
+      setMeetingTeleportSeq((s) => s + 1);
+    }
+  }, [activeMeetingRoom, myMeetingSeatIndex]);
+
+  // Triggered when clicking or walking near North-Left Owner Office Door
+  const handleTriggerOwnerDoor = useCallback(() => {
+    if (currentMember.role === "owner") {
+      setInOwnerOffice(true);
+    } else {
+      showStatusPopup(
+        "warning",
+        "無法進入老闆辦公室",
+        "此為老闆專屬辦公室，僅限公司老闆進入"
+      );
+      setMyPosition(layout.ownerDoor.returnPos);
+      setTeleportSeq((s) => s + 1);
+    }
+  }, [currentMember.role, layout.ownerDoor.returnPos, showStatusPopup]);
+
+  const handleExitOwnerOffice = useCallback(() => {
+    setInOwnerOffice(false);
+    setOwnerCustomModalOpen(false);
+    setMyPosition(layout.ownerDoor.returnPos);
+    setTeleportSeq((s) => s + 1);
+  }, [layout.ownerDoor.returnPos]);
 
   // Update outfit_color in DB & Realtime Presence
   const handleSaveOutfitColor = useCallback(
@@ -692,14 +830,27 @@ export function OfficeWorkspace({
     [currentMember.id, supabase]
   );
 
-  // Quick Teleport (if currently inside a meeting room, cleanly leaves it first)
+  // Quick Teleport (Owner "老闆辦公室" button enters Owner Private Office; Lounge returns to main office)
   const handleTeleport = useCallback(
     (target: "seat" | "lounge") => {
+      if (target === "seat" && currentMember.role === "owner") {
+        if (activeMeetingRoom) {
+          void handleLeaveMeetingRoom().then(() => setInOwnerOffice(true));
+          return;
+        }
+        setInOwnerOffice(true);
+        return;
+      }
+
       const nextPos: [number, number] =
         target === "seat"
           ? getMemberSpawnPosition(layout, currentMember)
           : layout.lounge.teleportPos;
 
+      if (inOwnerOffice) {
+        setInOwnerOffice(false);
+        setOwnerCustomModalOpen(false);
+      }
       if (activeMeetingRoom) {
         void handleLeaveMeetingRoom(nextPos);
         return;
@@ -707,7 +858,13 @@ export function OfficeWorkspace({
       setMyPosition(nextPos);
       setTeleportSeq((s) => s + 1);
     },
-    [activeMeetingRoom, currentMember, handleLeaveMeetingRoom, layout]
+    [
+      activeMeetingRoom,
+      currentMember,
+      handleLeaveMeetingRoom,
+      inOwnerOffice,
+      layout,
+    ]
   );
 
   // Attendance Clock-In / Clock-Out
@@ -717,7 +874,11 @@ export function OfficeWorkspace({
       if (activeMeetingRoom) {
         await closeMeetingRoomIfEmpty(activeMeetingRoom.id);
         setActiveMeetingRoom(null);
+        setMyMeetingSeatIndex(null);
       }
+      setInOwnerOffice(false);
+      setOwnerCustomModalOpen(false);
+      setLeaveMeetingConfirmOpen(false);
       webrtc.cleanupAll();
       await supabase.from("attendance_logs").insert({
         workspace_id: workspace.id,
@@ -786,6 +947,7 @@ export function OfficeWorkspace({
         webrtc.cleanupAll();
         setIsClockedIn(false);
         setActiveMeetingRoom(null);
+        setInOwnerOffice(false);
       },
       onResetState: () => {
         setWorkspaceState(null);
@@ -795,6 +957,8 @@ export function OfficeWorkspace({
         setDeskTargetId(null);
         setColleaguePopoverId(null);
         setMeetingLobbyOpen(false);
+        setOwnerCustomModalOpen(false);
+        setLeaveMeetingConfirmOpen(false);
         setChatOpen(false);
       },
     });
@@ -844,6 +1008,8 @@ export function OfficeWorkspace({
     deskTargetMember ||
       wardrobeOpen ||
       meetingLobbyOpen ||
+      ownerCustomModalOpen ||
+      leaveMeetingConfirmOpen ||
       colleaguePopoverMember ||
       attendanceModalOpen ||
       !isClockedIn ||
@@ -862,9 +1028,9 @@ export function OfficeWorkspace({
 
   const mySeatBadgeText =
     currentMember.role === "owner"
-      ? currentMember.seat_id
-        ? `老闆獨立辦公室 · ${currentMember.seat_id}`
-        : "老闆獨立辦公室"
+      ? inOwnerOffice
+        ? "目前位置：老闆專屬辦公室"
+        : "前往：老闆專屬辦公室"
       : currentMember.seat_id
       ? `我的座位：${currentMember.seat_id}`
       : "目前位置：流動工位區";
@@ -879,6 +1045,8 @@ export function OfficeWorkspace({
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
               {activeMeetingRoom ? (
                 <Presentation className="h-4 w-4 text-cyan-300" />
+              ) : inOwnerOffice ? (
+                <Crown className="h-4 w-4 text-amber-400" />
               ) : (
                 <Building2 className="h-4 w-4" />
               )}
@@ -892,18 +1060,25 @@ export function OfficeWorkspace({
                   className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold ${
                     activeMeetingRoom
                       ? "bg-cyan-500/20 text-cyan-300"
+                      : inOwnerOffice
+                      ? "bg-amber-500/20 text-amber-300"
                       : "bg-indigo-500/15 text-indigo-300"
                   }`}
                 >
                   {activeMeetingRoom
-                    ? `會議中：${activeMeetingRoom.name}`
+                    ? `會議中：${activeMeetingRoom.name}（${activeMeetingRoom.capacity ?? 7}人）`
+                    : inOwnerOffice
+                    ? "老闆專屬獨立辦公室"
                     : formatZoneLabel(currentZone)}
                 </span>
               </div>
               <p className="hidden text-[10px] text-slate-400 xl:block">
                 {activeMeetingRoom
-                  ? "獨立 3D 會議室空間 · 語音與虛擬投影僅限本室成員 · 右上角可隨時離開"
-                  : "點擊地板或使用 WASD 移動 · 走近右側「會議室大門」開會 · 點擊辦公桌檢視螢幕"}
+                  ? "點擊空椅子即可入座 · 點擊左側大門可確認離開會議室"
+                  : inOwnerOffice
+                  ? "點擊「裝潢與空間客製化」調整地板／牆色／桌風 · 點擊左側大門返回主辦公室"
+                  : workspaceState.welcome_banner?.trim() ||
+                    "點擊地板或 WASD 移動 · 左門：老闆辦公室｜海報｜白板｜右門：會議室"}
               </p>
             </div>
           </div>
@@ -912,7 +1087,11 @@ export function OfficeWorkspace({
           <button
             type="button"
             onClick={() => handleTeleport("seat")}
-            title="點擊快速返回我的專屬座位"
+            title={
+              currentMember.role === "owner"
+                ? "點擊進入老闆專屬獨立辦公室"
+                : "點擊快速返回我的專屬座位"
+            }
             className={`inline-flex items-center gap-2 rounded-2xl border px-3.5 py-2.5 text-xs font-semibold shadow-xl backdrop-blur-xl transition ${
               currentMember.role === "owner"
                 ? "border-amber-400/50 bg-slate-950/90 text-amber-300 hover:bg-slate-900"
@@ -939,12 +1118,34 @@ export function OfficeWorkspace({
 
         {/* Top-Right HUD Controls */}
         <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
-          {/* Prominent Leave Meeting Room Button (shown whenever inside an independent 3D Meeting Room) */}
+          {/* Owner Private Office Controls: Customization Studio + Exit Suite */}
+          {inOwnerOffice && !activeMeetingRoom && (
+            <>
+              <button
+                type="button"
+                onClick={() => setOwnerCustomModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-xl transition hover:bg-amber-400"
+              >
+                <Palette className="h-3.5 w-3.5" />
+                <span>裝潢與空間客製化</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExitOwnerOffice}
+                className="inline-flex items-center gap-1.5 rounded-2xl border border-amber-400/50 bg-slate-900/95 px-3.5 py-2 text-xs font-bold text-amber-200 shadow-xl transition hover:bg-slate-800"
+              >
+                <DoorOpen className="h-3.5 w-3.5" />
+                <span>返回主辦公室</span>
+              </button>
+            </>
+          )}
+
+          {/* Prominent Leave Meeting Room Button (opens confirmation dialog) */}
           {activeMeetingRoom && (
             <button
               type="button"
               disabled={leavingMeeting}
-              onClick={() => void handleLeaveMeetingRoom()}
+              onClick={() => setLeaveMeetingConfirmOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-2xl border border-rose-400/60 bg-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-xl transition hover:bg-rose-500 disabled:opacity-60"
             >
               {leavingMeeting ? (
@@ -956,7 +1157,7 @@ export function OfficeWorkspace({
             </button>
           )}
 
-          {!activeMeetingRoom && (
+          {!activeMeetingRoom && !inOwnerOffice && (
             <div className="hidden items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-300 backdrop-blur-xl 2xl:flex">
               <VolumeX className="h-3.5 w-3.5 text-slate-400" />
               <span>全場預設靜音</span>
@@ -968,52 +1169,34 @@ export function OfficeWorkspace({
             <span>{onlineList.length} 人在線</span>
           </div>
 
-          {/* High-Contrast Black-bg + Yellow-text Desktop Notification Toggle Button */}
-          {notifPermission !== "unsupported" && (
-            <button
-              type="button"
-              disabled={notifPermission === "denied"}
-              onClick={() => void handleToggleDesktopNotification()}
-              title={
-                notifPermission === "default"
-                  ? "點擊允許瀏覽器於背景工作時發送系統桌面通知"
-                  : notifPermission === "denied"
-                  ? "瀏覽器已封鎖通知權限，請點擊網址列左側圖示重新允許"
-                  : notifEnabled
-                  ? "目前：開啟系統桌面通知（點擊切換為關閉／靜音桌面浮窗）"
-                  : "目前：已關閉系統桌面通知（點擊重新開啟）"
-              }
-              className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-bold shadow-lg transition ${
-                notifPermission === "denied"
-                  ? "cursor-not-allowed border border-slate-700 bg-zinc-950 text-slate-400"
-                  : notifPermission === "default" || notifEnabled
-                  ? "border border-amber-400/60 bg-zinc-950 text-amber-400 hover:border-amber-300 hover:bg-zinc-900"
-                  : "border border-amber-400/35 bg-zinc-950 text-amber-400/65 hover:border-amber-400/60 hover:text-amber-300"
-              }`}
-            >
-              {notifPermission === "default" ? (
-                <>
-                  <BellRing className="h-3.5 w-3.5 animate-pulse text-amber-400" />
-                  <span>開啟桌面通知</span>
-                </>
-              ) : notifPermission === "denied" ? (
-                <>
-                  <BellOff className="h-3.5 w-3.5 text-slate-500" />
-                  <span>通知遭封鎖</span>
-                </>
-              ) : notifEnabled ? (
-                <>
-                  <Bell className="h-3.5 w-3.5 text-amber-400" />
-                  <span>通知：開啟</span>
-                </>
-              ) : (
-                <>
-                  <BellOff className="h-3.5 w-3.5 text-amber-400/70" />
-                  <span>通知：已關閉</span>
-                </>
-              )}
-            </button>
-          )}
+          {/* High-Contrast Popup Notification Toggle:
+              ON = Black bg + Yellow text | OFF = Black bg + Red text */}
+          <button
+            type="button"
+            onClick={() => void handleTogglePopupNotification()}
+            title={
+              notifEnabled
+                ? "目前：彈窗通知已開啟（點擊關閉浮窗提醒）"
+                : "目前：彈窗通知已關閉（點擊重新開啟）"
+            }
+            className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-bold shadow-lg transition ${
+              notifEnabled
+                ? "border border-amber-400/60 bg-zinc-950 text-amber-400 hover:border-amber-300 hover:bg-zinc-900"
+                : "border border-red-500/70 bg-zinc-950 text-red-400 hover:border-red-400 hover:bg-zinc-900"
+            }`}
+          >
+            {notifEnabled ? (
+              <>
+                <Bell className="h-3.5 w-3.5 text-amber-400" />
+                <span>通知：開啟</span>
+              </>
+            ) : (
+              <>
+                <BellOff className="h-3.5 w-3.5 text-red-400" />
+                <span>通知：已關閉</span>
+              </>
+            )}
+          </button>
 
           {/* Logged-in User Google Avatar + Name + Role Badge */}
           <button
@@ -1057,6 +1240,61 @@ export function OfficeWorkspace({
           </button>
         </div>
       </header>
+
+      {/* Center-Top Status Popup Alert (Notification ON/OFF with Red Text when OFF, or Owner-Only Door Guard) */}
+      {statusPopupAlert && (
+        <div
+          role="alert"
+          className={`animate-popup-in fixed top-20 left-1/2 z-50 flex w-[92vw] max-w-md -translate-x-1/2 items-start gap-3 rounded-2xl border px-4 py-3.5 shadow-2xl backdrop-blur-xl ${
+            statusPopupAlert.tone === "danger"
+              ? "border-red-500/75 bg-zinc-950/95 text-red-400"
+              : statusPopupAlert.tone === "warning"
+              ? "border-amber-400/65 bg-zinc-950/95 text-amber-300"
+              : "border-emerald-400/55 bg-slate-900/95 text-emerald-200"
+          }`}
+        >
+          <div className="mt-0.5 shrink-0">
+            {statusPopupAlert.tone === "danger" ? (
+              <BellOff className="h-5 w-5 text-red-400" />
+            ) : statusPopupAlert.tone === "warning" ? (
+              <AlertTriangle className="h-5 w-5 text-amber-400" />
+            ) : (
+              <Bell className="h-5 w-5 text-emerald-400" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div
+              className={`text-xs font-bold ${
+                statusPopupAlert.tone === "danger"
+                  ? "text-red-400"
+                  : statusPopupAlert.tone === "warning"
+                  ? "text-amber-300"
+                  : "text-emerald-300"
+              }`}
+            >
+              {statusPopupAlert.title}
+            </div>
+            <p
+              className={`mt-0.5 text-xs leading-relaxed font-medium ${
+                statusPopupAlert.tone === "danger"
+                  ? "text-red-400"
+                  : statusPopupAlert.tone === "warning"
+                  ? "text-amber-200"
+                  : "text-slate-200"
+              }`}
+            >
+              {statusPopupAlert.message}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusPopupAlert(null)}
+            className="rounded-lg p-1 opacity-70 transition hover:opacity-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* One-time Welcome Banner showing newly created invite_code & join_password */}
       {welcomeCreds && (
@@ -1123,18 +1361,46 @@ export function OfficeWorkspace({
         </div>
       )}
 
-      {/* Main Viewport: Independent 3D Meeting Room Scene OR Dynamic Main 3D Virtual Office */}
+      {/* Main Viewport: Independent 3D Meeting Room | Independent Owner Suite | Main Dynamic 3D Office */}
       <main className="h-full w-full">
         {activeMeetingRoom ? (
           <MeetingRoomScene3D
             room={activeMeetingRoom}
+            floorStyle={workspaceState.floor_style}
+            wallColor={workspaceState.wall_color}
+            deskTheme={workspaceState.desk_theme}
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
+            mySeatIndex={myMeetingSeatIndex}
+            myPosition={myMeetingPos}
+            teleportSeq={meetingTeleportSeq}
             attendees={meetingRoomPeers}
             activeMembers={activeMembers}
             activeProjectionStream={webrtc.activeProjectionStream}
             hideHtmlOverlays={hasOpenModal}
+            onMovePosition={(nextPos, seatIdx) => {
+              setMyMeetingPos(nextPos);
+              setMyMeetingSeatIndex(seatIdx);
+            }}
             onClickColleague={(m) => setColleaguePopoverId(m.id)}
+            onRequestLeaveMeeting={() => setLeaveMeetingConfirmOpen(true)}
+          />
+        ) : inOwnerOffice ? (
+          <OwnerOfficeScene3D
+            workspaceName={workspaceState.name}
+            posterUrl={workspaceState.poster_url}
+            welcomeBanner={workspaceState.welcome_banner}
+            floorStyle={workspaceState.floor_style}
+            wallColor={workspaceState.wall_color}
+            deskTheme={workspaceState.desk_theme}
+            currentMember={currentMember}
+            myOutfitColor={myOutfitColor}
+            statusNote={statusNote}
+            isDnd={isDnd}
+            hideHtmlOverlays={hasOpenModal}
+            onClickExecutiveDesk={() => setDeskTargetId(currentMember.id)}
+            onOpenCustomization={() => setOwnerCustomModalOpen(true)}
+            onExitOwnerOffice={handleExitOwnerOffice}
           />
         ) : (
           <OfficeScene3D
@@ -1142,6 +1408,10 @@ export function OfficeWorkspace({
             workspaceName={workspaceState.name}
             posterUrl={workspaceState.poster_url}
             whiteboardText={workspaceState.whiteboard_text}
+            welcomeBanner={workspaceState.welcome_banner}
+            floorStyle={workspaceState.floor_style}
+            wallColor={workspaceState.wall_color}
+            deskTheme={workspaceState.desk_theme}
             activeMeetingCount={meetingRooms.length}
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
@@ -1153,6 +1423,7 @@ export function OfficeWorkspace({
             onMovePosition={setMyPosition}
             onClickDesk={(m) => setDeskTargetId(m.id)}
             onClickColleague={(m) => setColleaguePopoverId(m.id)}
+            onTriggerOwnerDoor={handleTriggerOwnerDoor}
             onTriggerMeetingDoor={() => setMeetingLobbyOpen(true)}
           />
         )}
@@ -1179,7 +1450,65 @@ export function OfficeWorkspace({
         onStopScreenShare={() => void webrtc.stopScreenShare()}
       />
 
-      {/* Multi-Room Meeting Lobby Modal (Triggered by Walking Near / Clicking Meeting Room Door or HUD) */}
+      {/* Leave Meeting Room Confirmation Modal (triggered by Left Exit Door or HUD button) */}
+      {leaveMeetingConfirmOpen && activeMeetingRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md">
+          <div className="animate-popup-in w-full max-w-sm rounded-3xl border border-cyan-500/40 bg-slate-900 p-6 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-cyan-500/20 text-cyan-300">
+                <DoorOpen className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  確定要離開會議室嗎？
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  目前位置：{activeMeetingRoom.name}
+                </p>
+              </div>
+            </div>
+            <p className="mt-3 rounded-2xl border border-slate-800 bg-slate-950/70 p-3 text-xs leading-relaxed text-slate-300">
+              離開後將退出本會議室語音與投影連線、返回主辦公室大廳，並自動將您的狀態恢復為「在線工作中」。若室內已無其他同仁，系統將自動關閉此會議室。
+            </p>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={handleCancelLeaveMeeting}
+                className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={leavingMeeting}
+                onClick={() => void handleLeaveMeetingRoom()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-rose-500 disabled:opacity-60"
+              >
+                {leavingMeeting && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                確認離開
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Owner Office Visual Decor & Space Customization Studio Panel */}
+      {ownerCustomModalOpen && currentMember.role === "owner" && (
+        <OwnerCustomizationModal
+          workspace={workspaceState}
+          onClose={() => setOwnerCustomModalOpen(false)}
+          onWorkspaceUpdated={(partial) => {
+            setWorkspaceState((prev) =>
+              prev ? { ...prev, ...partial } : prev
+            );
+          }}
+          onCapacityApplied={refreshMembers}
+        />
+      )}
+
+      {/* Multi-Room Meeting Lobby Modal (with dynamic capacity selector) */}
       {meetingLobbyOpen && (
         <MeetingRoomLobbyModal
           workspaceId={workspaceState.id}
@@ -1290,7 +1619,7 @@ export function OfficeWorkspace({
         />
       )}
 
-      {/* Bottom-Right Translucent 4s New Message Toasts (Active Even in DND!) */}
+      {/* Bottom-Right Interactive Floating Notification Popup Cards (with Avatar & 查看回覆 button) */}
       <ChatToastContainer
         toasts={chat.toasts}
         onClickToast={(channelId, toastId) => {

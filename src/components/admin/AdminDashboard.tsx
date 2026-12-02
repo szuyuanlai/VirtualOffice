@@ -5,6 +5,11 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { getSeatIdsForCapacity } from "@/lib/office-layout";
 import {
+  DESK_THEME_OPTIONS,
+  FLOOR_STYLE_OPTIONS,
+  WALL_COLOR_OPTIONS,
+} from "@/lib/office-theme";
+import {
   formatDateTime,
   formatMemberDisplayName,
   formatRoleLabel,
@@ -13,8 +18,11 @@ import {
 import { UserAvatar } from "@/components/common/UserAvatar";
 import { getDescendantIds, OrgChartTree } from "./OrgChartTree";
 import type {
+  DeskTheme,
+  FloorStyle,
   MemberRole,
   SeatId,
+  WallColor,
   Workspace,
   WorkspaceMember,
 } from "@/types/database";
@@ -34,6 +42,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   Loader2,
+  Palette,
   PenLine,
   RefreshCw,
   Save,
@@ -115,7 +124,7 @@ export function AdminDashboard({
     return initial;
   });
 
-  // North Wall Poster & Whiteboard state
+  // North Wall Poster, Whiteboard & 3D Space Decor state
   const [posterUrl, setPosterUrl] = useState<string>(
     workspace.poster_url ?? ""
   );
@@ -124,6 +133,20 @@ export function AdminDashboard({
     workspace.whiteboard_text ?? ""
   );
   const [savingWhiteboard, setSavingWhiteboard] = useState(false);
+
+  const [floorStyle, setFloorStyle] = useState<FloorStyle>(
+    workspace.floor_style ?? "light_tile"
+  );
+  const [wallColor, setWallColor] = useState<WallColor>(
+    workspace.wall_color ?? "pure_white"
+  );
+  const [deskTheme, setDeskTheme] = useState<DeskTheme>(
+    workspace.desk_theme ?? "natural_oak"
+  );
+  const [welcomeBanner, setWelcomeBanner] = useState<string>(
+    workspace.welcome_banner ?? ""
+  );
+  const [savingDecor, setSavingDecor] = useState(false);
 
   const [banner, setBanner] = useState<{
     type: "success" | "error";
@@ -490,6 +513,37 @@ export function AdminDashboard({
     }
   }
 
+  async function handleSaveDecor(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingDecor(true);
+    try {
+      const { error } = await supabase
+        .from("workspaces")
+        .update({
+          floor_style: floorStyle,
+          wall_color: wallColor,
+          desk_theme: deskTheme,
+          welcome_banner: welcomeBanner.trim(),
+        })
+        .eq("id", workspace.id);
+      if (error) throw error;
+      flashBanner(
+        "success",
+        "空間裝潢（地板材質、牆面色調、桌風與迎賓標語）已儲存並即時同步至全體 3D 辦公室！"
+      );
+    } catch (err) {
+      flashBanner(
+        "error",
+        formatSupabaseError(
+          err,
+          "儲存空間裝潢失敗，請確認已執行 supabase/update_office_v4.sql"
+        )
+      );
+    } finally {
+      setSavingDecor(false);
+    }
+  }
+
   async function handleSaveWhiteboard(e: React.FormEvent) {
     e.preventDefault();
     setSavingWhiteboard(true);
@@ -623,8 +677,8 @@ export function AdminDashboard({
                   : "text-slate-400 hover:text-white"
               }`}
             >
-              <ImageIcon className="h-3.5 w-3.5" />
-              牆面與公告管理
+              <Palette className="h-3.5 w-3.5" />
+              裝潢與牆面管理
             </button>
           </div>
         </div>
@@ -659,8 +713,148 @@ export function AdminDashboard({
             }}
           />
         ) : activeTab === "wall" ? (
-          /* TAB 3: Wall Poster & Whiteboard Management */
-          <div className="grid gap-6 lg:grid-cols-2">
+          /* TAB 3: Office Decor Customization + Wall Poster & Whiteboard Management */
+          <div className="space-y-6">
+            {/* 3D Office Decor & Theme Studio */}
+            <section className="rounded-3xl border border-amber-500/30 bg-slate-900/70 p-6">
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                    <Palette className="h-5 w-5 text-amber-400" />
+                    3D 空間裝潢客製化（全員 Realtime 即時同步）
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-400">
+                    自訂地板材質、牆面色調、辦公桌風格與大廳迎賓標語，儲存後立即同步套用至全公司成員的 3D 辦公室、會議室與老闆辦公室。
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveDecor} className="space-y-5">
+                <div className="grid gap-5 lg:grid-cols-3">
+                  {/* Floor Style */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-slate-200">
+                      地板材質 (floor_style)
+                    </div>
+                    <div className="space-y-2">
+                      {FLOOR_STYLE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setFloorStyle(opt.id)}
+                          className={`flex w-full items-center gap-3 rounded-2xl border p-2.5 text-left transition ${
+                            floorStyle === opt.id
+                              ? "border-amber-400 bg-amber-500/15 text-white"
+                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <span
+                            className="h-9 w-12 shrink-0 rounded-xl border border-white/15"
+                            style={{ background: opt.swatch }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold">{opt.label}</div>
+                            <div className="truncate text-[10px] text-slate-400">
+                              {opt.desc}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Wall Color */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-slate-200">
+                      牆面色調 (wall_color)
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {WALL_COLOR_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setWallColor(opt.id)}
+                          className={`flex flex-col items-center gap-1.5 rounded-2xl border p-3 text-center transition ${
+                            wallColor === opt.id
+                              ? "border-amber-400 bg-amber-500/15 text-white"
+                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <span
+                            className="h-8 w-8 rounded-full border border-slate-500/40 shadow"
+                            style={{ backgroundColor: opt.mainHex }}
+                          />
+                          <div className="text-xs font-bold">{opt.label}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Desk Theme */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-slate-200">
+                      辦公桌風格 (desk_theme)
+                    </div>
+                    <div className="space-y-2">
+                      {DESK_THEME_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDeskTheme(opt.id)}
+                          className={`flex w-full items-center gap-3 rounded-2xl border p-2.5 text-left transition ${
+                            deskTheme === opt.id
+                              ? "border-amber-400 bg-amber-500/15 text-white"
+                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <span
+                            className="h-9 w-12 shrink-0 rounded-xl border border-white/15"
+                            style={{ backgroundColor: opt.occupiedHex }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold">{opt.label}</div>
+                            <div className="truncate text-[10px] text-slate-400">
+                              {opt.desc}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Lobby Welcome Banner + Save */}
+                <div className="flex flex-wrap items-end gap-3 pt-1">
+                  <div className="min-w-[240px] flex-1">
+                    <label className="mb-1.5 block text-xs font-bold text-slate-200">
+                      大廳迎賓標語 (welcome_banner)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={welcomeBanner}
+                      onChange={(e) => setWelcomeBanner(e.target.value)}
+                      placeholder="例如：星辰數位 · 共創卓越遠端工作文化（將展示於 3D 北側主牆上方）"
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingDecor}
+                    className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-60"
+                  >
+                    {savingDecor ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Save className="h-4 w-4" />
+                    )}
+                    <span>儲存並即時同步裝潢</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            <div className="grid gap-6 lg:grid-cols-2">
             {/* Left: Company Poster / Logo Frame Upload */}
             <section className="flex flex-col rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
               <div className="mb-4 flex items-center justify-between">
@@ -773,6 +967,7 @@ export function AdminDashboard({
                 </div>
               </form>
             </section>
+            </div>
           </div>
         ) : (
           /* TAB 1: Credentials, Pending Queue, 10-Seat Map, Employee Directory (with Job Title), Soft Offboarding */
