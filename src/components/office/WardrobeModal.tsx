@@ -11,6 +11,7 @@ import {
 } from "@/lib/glb-inspector";
 import type { MemberRole } from "@/types/database";
 import {
+  ArrowUpDown,
   Box,
   Check,
   Crown,
@@ -59,6 +60,11 @@ const OUTFIT_PRESETS = [
 
 const MAX_GLB_BYTES = 50 * 1024 * 1024; // 50MB (matches Supabase Storage Free tier)
 
+function clampModelYOffsetLocal(val: number | null | undefined): number {
+  if (typeof val !== "number" || !Number.isFinite(val)) return 0;
+  return Math.max(-0.5, Math.min(0.5, Number(val.toFixed(2))));
+}
+
 interface WardrobeModalProps {
   workspaceId: string;
   userId: string;
@@ -68,12 +74,14 @@ interface WardrobeModalProps {
   currentModelUrl?: string | null;
   currentIdleAnim?: string | null;
   currentMoveAnim?: string | null;
+  currentModelYOffset?: number | null;
   onClose: () => void;
   onSaveColor: (newColor: string) => Promise<void>;
   onSaveCustomModel: (
     modelUrl: string | null,
     idleAnimName?: string | null,
-    moveAnimName?: string | null
+    moveAnimName?: string | null,
+    modelYOffset?: number
   ) => Promise<void>;
 }
 
@@ -86,6 +94,7 @@ export function WardrobeModal({
   currentModelUrl = null,
   currentIdleAnim = null,
   currentMoveAnim = null,
+  currentModelYOffset = 0,
   onClose,
   onSaveColor,
   onSaveCustomModel,
@@ -116,6 +125,12 @@ export function WardrobeModal({
   );
   const [savedMoveAnim, setSavedMoveAnim] = useState<string | null>(
     currentMoveAnim ?? null
+  );
+  const [selectedModelYOffset, setSelectedModelYOffset] = useState<number>(
+    clampModelYOffsetLocal(currentModelYOffset)
+  );
+  const [savedModelYOffset, setSavedModelYOffset] = useState<number>(
+    clampModelYOffsetLocal(currentModelYOffset)
   );
   const [savingAnims, setSavingAnims] = useState(false);
   const [resettingModel, setResettingModel] = useState(false);
@@ -160,8 +175,10 @@ export function WardrobeModal({
     setError(msg);
   }, []);
 
-  const animSelectionDirty = useMemo(() => {
-    if (!modelUrl || clipNames.length === 0) return false;
+  const modelConfigDirty = useMemo(() => {
+    if (!modelUrl) return false;
+    const yChanged = Math.abs(selectedModelYOffset - savedModelYOffset) > 0.001;
+    if (clipNames.length === 0) return yChanged;
     const normSavedIdle =
       savedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL;
     const normSavedMove =
@@ -170,19 +187,23 @@ export function WardrobeModal({
       selectedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL;
     const normCurrMove =
       selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL;
-    return normCurrIdle !== normSavedIdle || normCurrMove !== normSavedMove;
+    return (
+      yChanged || normCurrIdle !== normSavedIdle || normCurrMove !== normSavedMove
+    );
   }, [
     autoDetected.idleClip,
     autoDetected.moveClip,
     clipNames.length,
     modelUrl,
     savedIdleAnim,
+    savedModelYOffset,
     savedMoveAnim,
     selectedIdleAnim,
+    selectedModelYOffset,
     selectedMoveAnim,
   ]);
 
-  async function handleSaveAnimationsOnly() {
+  async function handleSaveModelConfigOnly() {
     if (!modelUrl || savingAnims) return;
     setSavingAnims(true);
     setError(null);
@@ -196,15 +217,17 @@ export function WardrobeModal({
         clipNames.length > 0
           ? selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL
           : null;
-      await onSaveCustomModel(modelUrl, nextIdle, nextMove);
+      const nextY = clampModelYOffsetLocal(selectedModelYOffset);
+      await onSaveCustomModel(modelUrl, nextIdle, nextMove, nextY);
       setSavedIdleAnim(nextIdle);
       setSavedMoveAnim(nextMove);
-      setNotice("已儲存閒置與移動動作設定，全辦公室成員畫面即時同步更新！");
+      setSavedModelYOffset(nextY);
+      setNotice("已儲存動作與高度微調設定，全辦公室成員畫面即時同步更新！");
     } catch (err) {
       setError(
         formatSupabaseError(
           err,
-          "儲存動畫設定失敗，請確認已執行 supabase/update_office_v8.sql"
+          "儲存模型設定失敗，請確認已執行 supabase/update_office_v9.sql"
         )
       );
     } finally {
@@ -217,21 +240,27 @@ export function WardrobeModal({
     setError(null);
     try {
       await onSaveColor(selectedColor);
-      if (modelUrl && clipNames.length > 0 && animSelectionDirty) {
+      if (modelUrl && modelConfigDirty) {
         const nextIdle =
-          selectedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL;
+          clipNames.length > 0
+            ? selectedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL
+            : null;
         const nextMove =
-          selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL;
-        await onSaveCustomModel(modelUrl, nextIdle, nextMove);
+          clipNames.length > 0
+            ? selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL
+            : null;
+        const nextY = clampModelYOffsetLocal(selectedModelYOffset);
+        await onSaveCustomModel(modelUrl, nextIdle, nextMove, nextY);
         setSavedIdleAnim(nextIdle);
         setSavedMoveAnim(nextMove);
+        setSavedModelYOffset(nextY);
       }
       onClose();
     } catch (err) {
       setError(
         formatSupabaseError(
           err,
-          "儲存更衣室設定失敗，請確認已執行 supabase/update_office_v8.sql"
+          "儲存更衣室設定失敗，請確認已執行 supabase/update_office_v9.sql"
         )
       );
     } finally {
@@ -285,9 +314,9 @@ export function WardrobeModal({
         detected.moveClip ??
         (detected.allNames.length > 0 ? ANIM_NONE_SENTINEL : null);
 
-      // 3. Persist custom_model_url + auto-detected idle/move clip names to DB & Presence
+      // 3. Persist custom_model_url + auto-detected idle/move clip names & reset vertical fine-tune to 0
       setUploadStage("正在同步套用至大廳、老闆辦公室與會議室...");
-      await onSaveCustomModel(nextUrl, defaultIdle, defaultMove);
+      await onSaveCustomModel(nextUrl, defaultIdle, defaultMove, 0);
 
       setModelUrl(nextUrl);
       setClipNames(detected.allNames);
@@ -296,18 +325,20 @@ export function WardrobeModal({
       setSelectedMoveAnim(defaultMove);
       setSavedIdleAnim(defaultIdle);
       setSavedMoveAnim(defaultMove);
+      setSelectedModelYOffset(0);
+      setSavedModelYOffset(0);
       setPreviewMode(detected.moveClip ? "move" : "idle");
 
       setNotice(
         detected.allNames.length > 0
-          ? `模型已上傳！共偵測到 ${detected.allNames.length} 個內建動畫，已自動配對動作，您可在下方下拉選單隨時調整並預覽。`
+          ? `模型已上傳！共偵測到 ${detected.allNames.length} 個內建動畫，已自動配對動作，您可在下方下拉選單與高度滑桿隨時微調。`
           : "自訂 3D 模型已上傳（靜態模型，移動時套用基礎律動），全辦公室即時同步！"
       );
     } catch (err) {
       setError(
         formatSupabaseError(
           err,
-          "上傳自訂 3D 模型失敗，請確認已執行 supabase/update_office_v8.sql"
+          "上傳自訂 3D 模型失敗，請確認已執行 supabase/update_office_v9.sql"
         )
       );
     } finally {
@@ -323,7 +354,7 @@ export function WardrobeModal({
     setError(null);
     setNotice(null);
     try {
-      await onSaveCustomModel(null, null, null);
+      await onSaveCustomModel(null, null, null, 0);
       setModelUrl(null);
       setClipNames([]);
       setLoadingClips(false);
@@ -331,6 +362,8 @@ export function WardrobeModal({
       setSelectedMoveAnim(null);
       setSavedIdleAnim(null);
       setSavedMoveAnim(null);
+      setSelectedModelYOffset(0);
+      setSavedModelYOffset(0);
       setNotice("已恢復系統預設 3D 角色造型！");
     } catch (err) {
       setError(formatSupabaseError(err, "恢復預設角色失敗"));
@@ -479,6 +512,7 @@ export function WardrobeModal({
                     previewMode={previewMode}
                     idleAnimName={effectiveIdleValue}
                     moveAnimName={effectiveMoveValue}
+                    modelYOffset={selectedModelYOffset}
                     onAnimationsLoaded={handleAnimationsLoaded}
                     onLoadError={handlePreviewLoadError}
                   />
@@ -531,7 +565,7 @@ export function WardrobeModal({
                           已讀取 {clipNames.length} 個內建動畫（可手動指定動作）
                         </span>
                       </div>
-                      {animSelectionDirty && (
+                      {modelConfigDirty && (
                         <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
                           尚未儲存
                         </span>
@@ -593,28 +627,72 @@ export function WardrobeModal({
                         </select>
                       </label>
                     </div>
-
-                    {animSelectionDirty && (
-                      <div className="flex justify-end pt-0.5">
-                        <button
-                          type="button"
-                          disabled={savingAnims}
-                          onClick={() => void handleSaveAnimationsOnly()}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
-                        >
-                          {savingAnims ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Save className="h-3.5 w-3.5" />
-                          )}
-                          <span>即時套用動作設定</span>
-                        </button>
-                      </div>
-                    )}
                   </div>
                 ) : (
                   <div className="text-[11px] font-medium text-sky-300">
                     ℹ️ 靜態模型（此檔案無內建骨架動畫，移動時自動套用基礎律動）
+                  </div>
+                )}
+
+                {/* Vertical Height Fine-Tune Slider (`model_y_offset`: -0.50 ~ +0.50) */}
+                <div className="space-y-2 border-t border-slate-800/90 pt-3">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                      <ArrowUpDown className="h-3.5 w-3.5 text-cyan-400" />
+                      <span>角色高度微調</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-semibold text-cyan-300">
+                        {selectedModelYOffset > 0
+                          ? `+${selectedModelYOffset.toFixed(2)}`
+                          : selectedModelYOffset.toFixed(2)}
+                      </span>
+                      {Math.abs(selectedModelYOffset) > 0.001 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedModelYOffset(0)}
+                          className="rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 transition hover:border-cyan-400/50 hover:text-white"
+                        >
+                          歸零
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={-0.5}
+                    max={0.5}
+                    step={0.01}
+                    value={selectedModelYOffset}
+                    onChange={(e) =>
+                      setSelectedModelYOffset(
+                        clampModelYOffsetLocal(parseFloat(e.target.value))
+                      )
+                    }
+                    className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-cyan-400"
+                  />
+                  <div className="flex items-center justify-between text-[10px] text-slate-500">
+                    <span>-0.50（壓低貼地）</span>
+                    <span>0.00（自動貼地）</span>
+                    <span>+0.50（抬高懸浮）</span>
+                  </div>
+                </div>
+
+                {modelConfigDirty && (
+                  <div className="flex justify-end pt-0.5">
+                    <button
+                      type="button"
+                      disabled={savingAnims}
+                      onClick={() => void handleSaveModelConfigOnly()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                    >
+                      {savingAnims ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      <span>即時套用模型與高度設定</span>
+                    </button>
                   </div>
                 )}
               </div>

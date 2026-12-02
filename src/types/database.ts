@@ -112,6 +112,7 @@ export interface WorkspaceMember {
   custom_model_url?: string | null;
   idle_anim_name?: string | null;
   move_anim_name?: string | null;
+  model_y_offset?: number | null;
   sticky_note: string;
   status_note: string;
   is_dnd: boolean;
@@ -213,6 +214,7 @@ export interface PresenceUserState {
   customModelUrl?: string | null;
   idleAnimName?: string | null;
   moveAnimName?: string | null;
+  modelYOffset?: number | null;
   jobTitle: string;
   department: string;
   role: MemberRole;

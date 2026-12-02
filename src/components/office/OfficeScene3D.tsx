@@ -56,6 +56,7 @@ export interface OfficeScene3DProps {
   myCustomModelUrl?: string | null;
   myIdleAnimName?: string | null;
   myMoveAnimName?: string | null;
+  myModelYOffset?: number | null;
   activeMembers: WorkspaceMember[];
   myPosition: [number, number];
   teleportSeq: number;
@@ -1808,6 +1809,7 @@ function OfficeWorld({
   myCustomModelUrl = null,
   myIdleAnimName = null,
   myMoveAnimName = null,
+  myModelYOffset = 0,
   activeMembers,
   myPosition,
   teleportSeq,
@@ -2244,6 +2246,7 @@ function OfficeWorld({
         customModelUrl={myCustomModelUrl ?? currentMember.custom_model_url ?? null}
         idleAnimName={myIdleAnimName ?? currentMember.idle_anim_name ?? null}
         moveAnimName={myMoveAnimName ?? currentMember.move_anim_name ?? null}
+        modelYOffset={myModelYOffset ?? currentMember.model_y_offset ?? 0}
         isMoving={myIsMoving}
         isSeated={
           !myIsMoving &&
@@ -2286,6 +2289,7 @@ function OfficeWorld({
             customModelUrl={peer.customModelUrl ?? mem?.custom_model_url ?? null}
             idleAnimName={peer.idleAnimName ?? mem?.idle_anim_name ?? null}
             moveAnimName={peer.moveAnimName ?? mem?.move_anim_name ?? null}
+            modelYOffset={peer.modelYOffset ?? mem?.model_y_offset ?? 0}
             isSeated={peerIsSeated}
             statusNote={peer.statusNote}
             isDnd={peer.isDnd}

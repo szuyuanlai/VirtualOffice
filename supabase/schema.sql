@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS public.workspace_members (
   custom_model_url TEXT,
   idle_anim_name TEXT,
   move_anim_name TEXT,
+  model_y_offset DOUBLE PRECISION NOT NULL DEFAULT 0,
   sticky_note TEXT NOT NULL DEFAULT '',
   status_note TEXT NOT NULL DEFAULT '在線工作中',
   is_dnd BOOLEAN NOT NULL DEFAULT FALSE,

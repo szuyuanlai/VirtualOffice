@@ -18,6 +18,7 @@ interface UseOfficePresenceParams {
   customModelUrl?: string | null;
   idleAnimName?: string | null;
   moveAnimName?: string | null;
+  modelYOffset?: number | null;
   isClockedIn: boolean;
   position: [number, number];
   zone: OfficeZone;
@@ -38,6 +39,7 @@ export function useOfficePresence({
   customModelUrl = null,
   idleAnimName = null,
   moveAnimName = null,
+  modelYOffset = 0,
   isClockedIn,
   position,
   zone,
@@ -75,6 +77,7 @@ export function useOfficePresence({
       customModelUrl: customModelUrl ?? currentMember.custom_model_url ?? null,
       idleAnimName: idleAnimName ?? currentMember.idle_anim_name ?? null,
       moveAnimName: moveAnimName ?? currentMember.move_anim_name ?? null,
+      modelYOffset: modelYOffset ?? currentMember.model_y_offset ?? 0,
       jobTitle: currentMember.job_title ?? "",
       department: currentMember.department ?? "綜合部",
       role: currentMember.role,
@@ -103,10 +106,12 @@ export function useOfficePresence({
     currentMember.custom_model_url,
     currentMember.idle_anim_name,
     currentMember.move_anim_name,
+    currentMember.model_y_offset,
     currentMember.outfit_color,
     customModelUrl,
     idleAnimName,
     moveAnimName,
+    modelYOffset,
     currentMember.profiles?.avatar_color,
     currentMember.profiles?.avatar_url,
     currentMember.role,

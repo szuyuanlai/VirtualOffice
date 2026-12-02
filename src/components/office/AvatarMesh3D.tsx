@@ -9,6 +9,7 @@ import {
   CUSTOM_AVATAR_SEATED_Y_OFFSET,
   CUSTOM_AVATAR_TARGET_HEIGHT,
   SafeCustomAvatarMesh,
+  clampModelYOffset,
 } from "./CustomAvatarMesh";
 import type { MemberRole } from "@/types/database";
 import { Mic, MicOff } from "lucide-react";
@@ -32,6 +33,7 @@ export interface AvatarMesh3DProps {
   customModelUrl?: string | null;
   idleAnimName?: string | null;
   moveAnimName?: string | null;
+  modelYOffset?: number | null;
   isMoving?: boolean;
   isSeated?: boolean;
   statusNote: string;
@@ -65,6 +67,7 @@ export function AvatarMesh3D({
   customModelUrl = null,
   idleAnimName = null,
   moveAnimName = null,
+  modelYOffset = 0,
   isMoving = false,
   isSeated = false,
   statusNote,
@@ -171,6 +174,9 @@ export function AvatarMesh3D({
   const statusDotClass = indicator.dotClass;
 
   const hasCustomModel = Boolean(customModelUrl?.trim());
+  const resolvedUserModelYOffset = hasCustomModel
+    ? clampModelYOffset(modelYOffset)
+    : 0;
   const seatedOffsetY = hasCustomModel
     ? isSeated
       ? CUSTOM_AVATAR_SEATED_Y_OFFSET
@@ -180,7 +186,10 @@ export function AvatarMesh3D({
     : 0;
   const effectiveCustomHeight = Math.max(2.0, customModelHeight);
   const labelPosY = hasCustomModel
-    ? effectiveCustomHeight + seatedOffsetY + (showMicStatus ? 0.78 : 0.48)
+    ? effectiveCustomHeight +
+      seatedOffsetY +
+      resolvedUserModelYOffset +
+      (showMicStatus ? 0.78 : 0.48)
     : (role === "owner"
         ? showMicStatus
           ? 2.28
@@ -401,12 +410,13 @@ export function AvatarMesh3D({
         />
       </mesh>
 
-      {/* Custom `.glb` 3D Model (with 2x scale, visible-mesh bounds, seated lift, built-in animations & safe fallback) OR System Avatar */}
+      {/* Custom `.glb` 3D Model (with Dual-Group isolation, skinned-vertex grounding, height fine-tune & safe fallback) OR System Avatar */}
       {hasCustomModel && customModelUrl ? (
         <SafeCustomAvatarMesh
           url={customModelUrl}
           idleAnimName={idleAnimName}
           moveAnimName={moveAnimName}
+          modelYOffset={resolvedUserModelYOffset}
           isMoving={isMoving}
           isSeated={isSeated}
           onResolvedHeight={setCustomModelHeight}

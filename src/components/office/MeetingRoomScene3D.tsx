@@ -36,6 +36,7 @@ export interface MeetingRoomScene3DProps {
   myCustomModelUrl?: string | null;
   myIdleAnimName?: string | null;
   myMoveAnimName?: string | null;
+  myModelYOffset?: number | null;
   mySeatIndex: number | null;
   myPosition: [number, number];
   teleportSeq: number;
@@ -596,6 +597,7 @@ function MeetingRoomWorld({
   myCustomModelUrl = null,
   myIdleAnimName = null,
   myMoveAnimName = null,
+  myModelYOffset = 0,
   mySeatIndex,
   attendees,
   activeMembers,
@@ -817,6 +819,11 @@ function MeetingRoomWorld({
               isSelf
                 ? myMoveAnimName ?? currentMember.move_anim_name ?? null
                 : peer.moveAnimName ?? mem?.move_anim_name ?? null
+            }
+            modelYOffset={
+              isSelf
+                ? myModelYOffset ?? currentMember.model_y_offset ?? 0
+                : peer.modelYOffset ?? mem?.model_y_offset ?? 0
             }
             isMoving={false}
             isSeated

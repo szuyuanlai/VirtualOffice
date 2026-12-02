@@ -32,6 +32,7 @@ export interface OwnerOfficeScene3DProps {
   myCustomModelUrl?: string | null;
   myIdleAnimName?: string | null;
   myMoveAnimName?: string | null;
+  myModelYOffset?: number | null;
   statusNote: string;
   isDnd: boolean;
   hideHtmlOverlays: boolean;
@@ -338,6 +339,7 @@ function OwnerOfficeWorld({
   myCustomModelUrl = null,
   myIdleAnimName = null,
   myMoveAnimName = null,
+  myModelYOffset = 0,
   statusNote,
   isDnd,
   hideHtmlOverlays,
@@ -801,6 +803,7 @@ function OwnerOfficeWorld({
         customModelUrl={myCustomModelUrl ?? currentMember.custom_model_url ?? null}
         idleAnimName={myIdleAnimName ?? currentMember.idle_anim_name ?? null}
         moveAnimName={myMoveAnimName ?? currentMember.move_anim_name ?? null}
+        modelYOffset={myModelYOffset ?? currentMember.model_y_offset ?? 0}
         isMoving={ownerIsMoving}
         isSeated={
           !ownerIsMoving &&

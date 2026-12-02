@@ -18,14 +18,23 @@ import {
   ANIM_NONE_SENTINEL,
   resolveEffectiveAvatarClips,
 } from "@/lib/glb-inspector";
-import { computeVisibleAvatarBounds } from "./CustomAvatarMesh";
+import {
+  CUSTOM_AVATAR_TARGET_HEIGHT,
+  clampModelYOffset,
+  measureSkinnedAvatarBoundsRelativeTo,
+} from "./CustomAvatarMesh";
 import { StudioEnvironment } from "./StudioEnvironment";
+
+const PREVIEW_TARGET_HEIGHT = 1.72;
+const PREVIEW_MAX_WIDTH = 1.45;
+const PREVIEW_OFFSET_SCALE = PREVIEW_TARGET_HEIGHT / CUSTOM_AVATAR_TARGET_HEIGHT;
 
 interface WardrobeModelPreview3DProps {
   url: string;
   previewMode: "idle" | "move";
   idleAnimName: string | null;
   moveAnimName: string | null;
+  modelYOffset?: number | null;
   onAnimationsLoaded: (clipNames: string[]) => void;
   onLoadError?: (message: string) => void;
 }
@@ -35,17 +44,20 @@ function PreviewActor({
   previewMode,
   idleAnimName,
   moveAnimName,
+  modelYOffset = 0,
   onAnimationsLoaded,
 }: Omit<WardrobeModelPreview3DProps, "onLoadError">) {
   const { scene, animations } = useGLTF(url);
-  const pedestalRef = useRef<THREE.Group | null>(null);
-  const groundRef = useRef<THREE.Group | null>(null);
-  const animRootRef = useRef<THREE.Group | null>(null);
-  const tmpPedestalPosRef = useRef(new THREE.Vector3());
+  const outerRef = useRef<THREE.Group | null>(null);
+  const innerRef = useRef<THREE.Group | null>(null);
+
+  const scaledUserYOffset =
+    clampModelYOffset(modelYOffset) * PREVIEW_OFFSET_SCALE;
 
   // Extract deduplicated clip name list directly from useGLTF animations
   const clipNames = useMemo(
-    () => Array.from(new Set(animations.map((clip) => clip.name).filter(Boolean))),
+    () =>
+      Array.from(new Set(animations.map((clip) => clip.name).filter(Boolean))),
     [animations]
   );
 
@@ -56,7 +68,7 @@ function PreviewActor({
     onLoadedRef.current(clipNames);
   }, [clipNames, url]);
 
-  const { clonedScene, scale, initialOffset } = useMemo(() => {
+  const { clonedScene, scale, xOffset, zOffset, initialAutoY } = useMemo(() => {
     const clone = SkeletonUtils.clone(scene);
     clone.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
@@ -66,66 +78,98 @@ function PreviewActor({
       }
     });
 
-    const rawBox = computeVisibleAvatarBounds(clone);
-    const rawSize = rawBox.getSize(new THREE.Vector3());
+    const rawOuter = new THREE.Group();
+    rawOuter.add(clone);
+    const rawBox = measureSkinnedAvatarBoundsRelativeTo(clone, rawOuter);
+    rawOuter.remove(clone);
+
+    const rawSize = rawBox.isEmpty()
+      ? new THREE.Vector3(1, 1, 1)
+      : rawBox.getSize(new THREE.Vector3());
 
     const safeY = rawSize.y > 0.0001 ? rawSize.y : 1;
     const maxXZ = Math.max(rawSize.x, rawSize.z);
     const safeXZ = maxXZ > 0.0001 ? maxXZ : 1;
-    const s = Math.min(1.72 / safeY, 1.45 / safeXZ);
+    const s = Math.min(PREVIEW_TARGET_HEIGHT / safeY, PREVIEW_MAX_WIDTH / safeXZ);
 
-    // Measure post-scale visible sole min.y cleanly without mutating clone's native GLTF transforms
-    const measureGroup = new THREE.Group();
-    measureGroup.scale.setScalar(s);
-    measureGroup.add(clone);
-    measureGroup.updateMatrixWorld(true);
+    // Measure post-scale visible skinned vertices cleanly inside Dual-Group
+    const measureOuter = new THREE.Group();
+    const measureInner = new THREE.Group();
+    measureInner.scale.setScalar(s);
+    measureInner.add(clone);
+    measureOuter.add(measureInner);
 
-    const scaledBox = computeVisibleAvatarBounds(measureGroup);
-    const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
-    measureGroup.remove(clone);
+    const scaledBox = measureSkinnedAvatarBoundsRelativeTo(clone, measureOuter);
+    measureInner.remove(clone);
+
+    const scaledCenter = scaledBox.isEmpty()
+      ? new THREE.Vector3(0, 0, 0)
+      : scaledBox.getCenter(new THREE.Vector3());
+
+    const driftLimit = 0.5 * PREVIEW_OFFSET_SCALE;
+    const rx = Math.abs(scaledCenter.x) > driftLimit ? -scaledCenter.x : 0;
+    const rz = Math.abs(scaledCenter.z) > driftLimit ? -scaledCenter.z : 0;
+    const rawMinY = scaledBox.isEmpty() ? 0 : scaledBox.min.y;
+    const autoY =
+      Number.isFinite(rawMinY) && Math.abs(rawMinY) <= PREVIEW_TARGET_HEIGHT * 2.5
+        ? -rawMinY
+        : 0;
 
     return {
       clonedScene: clone,
       scale: s,
-      initialOffset: [-scaledCenter.x, -scaledBox.min.y, -scaledCenter.z] as [
-        number,
-        number,
-        number
-      ],
+      xOffset: rx,
+      zOffset: rz,
+      initialAutoY: autoY,
     };
   }, [scene]);
 
+  const autoYRef = useRef<number>(initialAutoY);
+  const userYRef = useRef<number>(scaledUserYOffset);
+  userYRef.current = scaledUserYOffset;
+
+  const applyInnerPos = useCallback(() => {
+    const innerGrp = innerRef.current;
+    if (!innerGrp) return;
+    innerGrp.position.set(
+      xOffset,
+      autoYRef.current + userYRef.current,
+      zOffset
+    );
+    innerGrp.updateMatrixWorld(true);
+  }, [xOffset, zOffset]);
+
   useLayoutEffect(() => {
-    const groundGrp = groundRef.current;
-    if (groundGrp) {
-      groundGrp.position.set(
-        initialOffset[0],
-        initialOffset[1],
-        initialOffset[2]
-      );
-      groundGrp.updateMatrixWorld(true);
-    }
-  }, [initialOffset]);
+    autoYRef.current = initialAutoY;
+    applyInnerPos();
+  }, [applyInnerPos, initialAutoY]);
+
+  useLayoutEffect(() => {
+    userYRef.current = scaledUserYOffset;
+    applyInnerPos();
+  }, [applyInnerPos, scaledUserYOffset]);
 
   const recalibratePreviewGround = useCallback(() => {
-    const pedestalGrp = pedestalRef.current;
-    const groundGrp = groundRef.current;
-    const animGrp = animRootRef.current;
-    if (!pedestalGrp || !groundGrp || !animGrp) return;
+    const outerGrp = outerRef.current;
+    const innerGrp = innerRef.current;
+    if (!outerGrp || !innerGrp) return;
 
-    pedestalGrp.updateMatrixWorld(true);
-    const liveBox = computeVisibleAvatarBounds(animGrp);
+    const liveBox = measureSkinnedAvatarBoundsRelativeTo(clonedScene, outerGrp);
     if (liveBox.isEmpty() || !Number.isFinite(liveBox.min.y)) return;
 
-    const pedestalY = pedestalGrp.getWorldPosition(tmpPedestalPosRef.current).y;
-    const soleDeltaY = liveBox.min.y - pedestalY;
-    if (Math.abs(soleDeltaY) > 0.002) {
-      groundGrp.position.y -= soleDeltaY;
-      groundGrp.updateMatrixWorld(true);
+    const trueMinY = liveBox.min.y - innerGrp.position.y;
+    if (
+      Number.isFinite(trueMinY) &&
+      Math.abs(trueMinY) <= PREVIEW_TARGET_HEIGHT * 2.5
+    ) {
+      autoYRef.current = -trueMinY;
+    } else {
+      autoYRef.current = 0;
     }
-  }, []);
+    applyInnerPos();
+  }, [applyInnerPos, clonedScene]);
 
-  const { actions } = useAnimations(animations, animRootRef);
+  const { actions } = useAnimations(animations, innerRef);
 
   // Live preview of the user's currently chosen Idle or Move animation + post-animation ground calibration
   useEffect(() => {
@@ -177,11 +221,9 @@ function PreviewActor({
   ]);
 
   return (
-    <group ref={pedestalRef} position={[0, -0.82, 0]}>
-      <group ref={groundRef}>
-        <group ref={animRootRef} scale={scale}>
-          <primitive object={clonedScene} />
-        </group>
+    <group ref={outerRef} position={[0, -0.82, 0]}>
+      <group ref={innerRef} scale={scale}>
+        <primitive object={clonedScene} />
       </group>
     </group>
   );
@@ -228,13 +270,14 @@ class PreviewErrorBoundary extends Component<
 
 /**
  * Interactive mini 3D model viewer inside WardrobeModal.
- * Uses `useGLTF` to extract all animation clip names and live-preview Idle / Move poses.
+ * Uses `useGLTF` to extract all animation clip names and live-preview Idle / Move poses & vertical fine-tuning.
  */
 export function WardrobeModelPreview3D({
   url,
   previewMode,
   idleAnimName,
   moveAnimName,
+  modelYOffset = 0,
   onAnimationsLoaded,
   onLoadError,
 }: WardrobeModelPreview3DProps) {
@@ -249,10 +292,7 @@ export function WardrobeModelPreview3D({
           <StudioEnvironment />
           <hemisphereLight args={["#ffffff", "#94a3b8", 1.1]} />
           <directionalLight position={[3, 6, 5]} intensity={1.25} />
-          <mesh
-            position={[0, -0.83, 0]}
-            rotation={[-Math.PI / 2, 0, 0]}
-          >
+          <mesh position={[0, -0.83, 0]} rotation={[-Math.PI / 2, 0, 0]}>
             <circleGeometry args={[0.85, 28]} />
             <meshStandardMaterial
               color="#334155"
@@ -267,6 +307,7 @@ export function WardrobeModelPreview3D({
               previewMode={previewMode}
               idleAnimName={idleAnimName}
               moveAnimName={moveAnimName}
+              modelYOffset={modelYOffset}
               onAnimationsLoaded={onAnimationsLoaded}
             />
           </Suspense>

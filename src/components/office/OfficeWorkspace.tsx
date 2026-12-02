@@ -228,6 +228,11 @@ export function OfficeWorkspace({
   const [myMoveAnimName, setMyMoveAnimName] = useState<string | null>(
     initialCurrentMember.move_anim_name ?? null
   );
+  const [myModelYOffset, setMyModelYOffset] = useState<number>(
+    typeof initialCurrentMember.model_y_offset === "number"
+      ? initialCurrentMember.model_y_offset
+      : 0
+  );
 
   // East-Wall Anonymous Sticky Notes Board State
   const [wallStickyNotes, setWallStickyNotes] = useState<WallStickyNote[]>([]);
@@ -357,6 +362,7 @@ export function OfficeWorkspace({
     customModelUrl: myCustomModelUrl,
     idleAnimName: myIdleAnimName,
     moveAnimName: myMoveAnimName,
+    modelYOffset: myModelYOffset,
     isClockedIn: isClockedIn && !isLoggingOut,
     position: activeMeetingRoom ? myMeetingPos : myPosition,
     zone: currentZone,
@@ -516,6 +522,7 @@ export function OfficeWorkspace({
           customModelUrl: myCustomModelUrl,
           idleAnimName: myIdleAnimName,
           moveAnimName: myMoveAnimName,
+          modelYOffset: myModelYOffset,
           seatId: currentMember.seat_id,
           x: myMeetingPos[0],
           z: myMeetingPos[1],
@@ -549,6 +556,7 @@ export function OfficeWorkspace({
     myCustomModelUrl,
     myIdleAnimName,
     myMoveAnimName,
+    myModelYOffset,
     myOutfitColor,
     onlineList,
     statusNote,
@@ -606,6 +614,9 @@ export function OfficeWorkspace({
         setMyCustomModelUrl(mine.custom_model_url ?? null);
         setMyIdleAnimName(mine.idle_anim_name ?? null);
         setMyMoveAnimName(mine.move_anim_name ?? null);
+        setMyModelYOffset(
+          typeof mine.model_y_offset === "number" ? mine.model_y_offset : 0
+        );
       }
     }
   }, [currentMember.id, router, supabase, webrtc, workspace.id]);
@@ -902,15 +913,20 @@ export function OfficeWorkspace({
     [currentMember.id, supabase]
   );
 
-  // Update custom 3D `.glb` model URL + Idle/Move animation overrides in DB & Realtime Presence
+  // Update custom 3D `.glb` model URL + Idle/Move animation overrides + vertical height offset in DB & Presence
   const handleSaveCustomModel = useCallback(
     async (
       modelUrl: string | null,
       idleAnimName?: string | null,
-      moveAnimName?: string | null
+      moveAnimName?: string | null,
+      modelYOffset?: number
     ) => {
       const nextIdle = modelUrl ? idleAnimName ?? null : null;
       const nextMove = modelUrl ? moveAnimName ?? null : null;
+      const nextYOffset =
+        modelUrl && typeof modelYOffset === "number" && Number.isFinite(modelYOffset)
+          ? Math.max(-0.5, Math.min(0.5, Number(modelYOffset.toFixed(2))))
+          : 0;
 
       const { error } = await supabase
         .from("workspace_members")
@@ -918,19 +934,21 @@ export function OfficeWorkspace({
           custom_model_url: modelUrl,
           idle_anim_name: nextIdle,
           move_anim_name: nextMove,
+          model_y_offset: nextYOffset,
         })
         .eq("id", currentMember.id);
       if (error) {
         throw new Error(
           formatSupabaseError(
             error,
-            "更新自訂 3D 模型或動作設定失敗，請確認已執行 supabase/update_office_v8.sql"
+            "更新自訂 3D 模型或高度／動作設定失敗，請確認已執行 supabase/update_office_v9.sql"
           )
         );
       }
       setMyCustomModelUrl(modelUrl);
       setMyIdleAnimName(nextIdle);
       setMyMoveAnimName(nextMove);
+      setMyModelYOffset(nextYOffset);
       setCurrentMemberState((prev) =>
         prev
           ? {
@@ -938,6 +956,7 @@ export function OfficeWorkspace({
               custom_model_url: modelUrl,
               idle_anim_name: nextIdle,
               move_anim_name: nextMove,
+              model_y_offset: nextYOffset,
             }
           : prev
       );
@@ -949,6 +968,7 @@ export function OfficeWorkspace({
                 custom_model_url: modelUrl,
                 idle_anim_name: nextIdle,
                 move_anim_name: nextMove,
+                model_y_offset: nextYOffset,
               }
             : m
         )
@@ -1547,6 +1567,7 @@ export function OfficeWorkspace({
             myCustomModelUrl={myCustomModelUrl}
             myIdleAnimName={myIdleAnimName}
             myMoveAnimName={myMoveAnimName}
+            myModelYOffset={myModelYOffset}
             mySeatIndex={myMeetingSeatIndex}
             myPosition={myMeetingPos}
             teleportSeq={meetingTeleportSeq}
@@ -1576,6 +1597,7 @@ export function OfficeWorkspace({
             myCustomModelUrl={myCustomModelUrl}
             myIdleAnimName={myIdleAnimName}
             myMoveAnimName={myMoveAnimName}
+            myModelYOffset={myModelYOffset}
             statusNote={statusNote}
             isDnd={isDnd}
             hideHtmlOverlays={hasOpenModal}
@@ -1605,6 +1627,7 @@ export function OfficeWorkspace({
             myCustomModelUrl={myCustomModelUrl}
             myIdleAnimName={myIdleAnimName}
             myMoveAnimName={myMoveAnimName}
+            myModelYOffset={myModelYOffset}
             activeMembers={activeMembers}
             myPosition={myPosition}
             teleportSeq={teleportSeq}
@@ -1837,6 +1860,7 @@ export function OfficeWorkspace({
           currentModelUrl={myCustomModelUrl}
           currentIdleAnim={myIdleAnimName}
           currentMoveAnim={myMoveAnimName}
+          currentModelYOffset={myModelYOffset}
           onClose={() => setWardrobeOpen(false)}
           onSaveColor={handleSaveOutfitColor}
           onSaveCustomModel={handleSaveCustomModel}
