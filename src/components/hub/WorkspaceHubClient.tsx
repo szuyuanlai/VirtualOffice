@@ -8,6 +8,7 @@ import { performSafeLogout } from "@/lib/auth-client";
 import { ensureUserProfile } from "@/lib/profile-sync";
 import { formatRoleLabel, formatSupabaseError } from "@/lib/format";
 import { EVEN_EMPLOYEE_DESK_OPTIONS } from "@/lib/office-layout";
+import { deriveAndSaveWorkspaceE2EEKey } from "@/utils/crypto";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import type { Profile, Workspace, WorkspaceMember } from "@/types/database";
 import {
@@ -199,7 +200,19 @@ export function WorkspaceHubClient({
       );
       if (rpcErr) throw rpcErr;
 
-      const res = data as { workspace_name?: string; status?: string } | null;
+      const res = data as {
+        workspace_id?: string;
+        workspace_name?: string;
+        status?: string;
+      } | null;
+
+      // Client-Side E2EE: derive AES-GCM key locally from join_password + invite_code (never sent to Supabase)
+      if (res?.workspace_id) {
+        await deriveAndSaveWorkspaceE2EEKey(res.workspace_id, pw, code).catch(
+          () => {}
+        );
+      }
+
       await reloadMemberships();
       setInviteCode("");
       setJoinPassword("");
@@ -260,6 +273,15 @@ export function WorkspaceHubClient({
       const created = data as CreatedWorkspaceInfo | null;
       if (!created?.workspace_id) {
         throw new Error("伺服器未回傳公司建立資料，請確認已執行最新 SQL 遷移檔");
+      }
+
+      // Client-Side E2EE: derive AES-GCM key locally from join_password + invite_code (never sent to Supabase)
+      if (created.join_password && created.invite_code) {
+        await deriveAndSaveWorkspaceE2EEKey(
+          created.workspace_id,
+          created.join_password,
+          created.invite_code
+        ).catch(() => {});
       }
 
       try {

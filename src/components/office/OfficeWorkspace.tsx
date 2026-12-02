@@ -36,6 +36,7 @@ import { HudToolbar } from "./HudToolbar";
 import { VirtualDeskModal } from "./VirtualDeskModal";
 import { WardrobeModal } from "./WardrobeModal";
 import { OwnerCustomizationModal } from "./OwnerCustomizationModal";
+import { StickyNotesWallModal } from "./StickyNotesWallModal";
 import { ColleagueActionPopover } from "./ColleagueActionPopover";
 import { ClockedOutOverlay } from "./ClockedOutOverlay";
 import { AttendanceHistoryModal } from "./AttendanceHistoryModal";
@@ -47,6 +48,7 @@ import { MeetingRoomLobbyModal } from "@/components/rtc/MeetingRoomLobbyModal";
 import type {
   MeetingRoom,
   PresenceUserState,
+  WallStickyNote,
   Workspace,
   WorkspaceMember,
 } from "@/types/database";
@@ -217,6 +219,13 @@ export function OfficeWorkspace({
   const [myOutfitColor, setMyOutfitColor] = useState(
     initialCurrentMember.outfit_color || "#3b82f6"
   );
+  const [myCustomModelUrl, setMyCustomModelUrl] = useState<string | null>(
+    initialCurrentMember.custom_model_url ?? null
+  );
+
+  // East-Wall Anonymous Sticky Notes Board State
+  const [wallStickyNotes, setWallStickyNotes] = useState<WallStickyNote[]>([]);
+  const [stickyWallOpen, setStickyWallOpen] = useState(false);
 
   // Independent Owner Private Office State
   const [inOwnerOffice, setInOwnerOffice] = useState(false);
@@ -339,6 +348,7 @@ export function OfficeWorkspace({
     currentMember,
     authAvatarUrl,
     outfitColor: myOutfitColor,
+    customModelUrl: myCustomModelUrl,
     isClockedIn: isClockedIn && !isLoggingOut,
     position: activeMeetingRoom ? myMeetingPos : myPosition,
     zone: currentZone,
@@ -495,6 +505,7 @@ export function OfficeWorkspace({
           avatarColor: currentMember.profiles?.avatar_color || "#6366f1",
           avatarUrl: currentMember.profiles?.avatar_url || authAvatarUrl || null,
           outfitColor: myOutfitColor,
+          customModelUrl: myCustomModelUrl,
           seatId: currentMember.seat_id,
           x: myMeetingPos[0],
           z: myMeetingPos[1],
@@ -525,6 +536,7 @@ export function OfficeWorkspace({
     isDnd,
     myMeetingPos,
     myMeetingSeatIndex,
+    myCustomModelUrl,
     myOutfitColor,
     onlineList,
     statusNote,
@@ -543,6 +555,19 @@ export function OfficeWorkspace({
       .order("created_at", { ascending: true });
     if (!error && data) {
       setMeetingRooms(data as MeetingRoom[]);
+    }
+  }, [supabase, workspace.id]);
+
+  // Reload East-wall anonymous sticky notes helper
+  const refreshWallStickyNotes = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("wall_sticky_notes")
+      .select("*")
+      .eq("workspace_id", workspace.id)
+      .order("created_at", { ascending: false })
+      .limit(80);
+    if (!error && data) {
+      setWallStickyNotes(data as WallStickyNote[]);
     }
   }, [supabase, workspace.id]);
 
@@ -570,10 +595,11 @@ export function OfficeWorkspace({
     }
   }, [currentMember.id, router, supabase, webrtc, workspace.id]);
 
-  // Load initial active meeting rooms on mount
+  // Load initial active meeting rooms & anonymous sticky notes on mount
   useEffect(() => {
     void refreshMeetingRooms();
-  }, [refreshMeetingRooms]);
+    void refreshWallStickyNotes();
+  }, [refreshMeetingRooms, refreshWallStickyNotes]);
 
   // Realtime sync of workspace_members, workspaces (decor/poster/whiteboard/capacity), meeting_rooms + Soft Offboarding
   useEffect(() => {
@@ -638,6 +664,18 @@ export function OfficeWorkspace({
           void refreshMeetingRooms();
         }
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "wall_sticky_notes",
+          filter: `workspace_id=eq.${workspace.id}`,
+        },
+        () => {
+          void refreshWallStickyNotes();
+        }
+      )
       .subscribe();
 
     const ctrlChannel = supabase
@@ -664,6 +702,7 @@ export function OfficeWorkspace({
     currentMember.user_id,
     refreshMeetingRooms,
     refreshMembers,
+    refreshWallStickyNotes,
     router,
     supabase,
     webrtc,
@@ -842,6 +881,29 @@ export function OfficeWorkspace({
       setAllMembers((prev) =>
         prev.map((m) =>
           m.id === currentMember.id ? { ...m, outfit_color: newColor } : m
+        )
+      );
+    },
+    [currentMember.id, supabase]
+  );
+
+  // Update custom 3D `.glb` model URL in DB & Realtime Presence
+  const handleSaveCustomModel = useCallback(
+    async (modelUrl: string | null) => {
+      const { error } = await supabase
+        .from("workspace_members")
+        .update({ custom_model_url: modelUrl })
+        .eq("id", currentMember.id);
+      if (error) {
+        throw new Error(formatSupabaseError(error, "更新自訂 3D 模型失敗"));
+      }
+      setMyCustomModelUrl(modelUrl);
+      setCurrentMemberState((prev) =>
+        prev ? { ...prev, custom_model_url: modelUrl } : prev
+      );
+      setAllMembers((prev) =>
+        prev.map((m) =>
+          m.id === currentMember.id ? { ...m, custom_model_url: modelUrl } : m
         )
       );
     },
@@ -1063,6 +1125,7 @@ export function OfficeWorkspace({
   const hasOpenModal = Boolean(
     deskTargetMember ||
       wardrobeOpen ||
+      stickyWallOpen ||
       meetingLobbyOpen ||
       ownerCustomModalOpen ||
       leaveMeetingConfirmOpen ||
@@ -1434,6 +1497,7 @@ export function OfficeWorkspace({
             deskTheme={workspaceState.desk_theme}
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
+            myCustomModelUrl={myCustomModelUrl}
             mySeatIndex={myMeetingSeatIndex}
             myPosition={myMeetingPos}
             teleportSeq={meetingTeleportSeq}
@@ -1460,6 +1524,7 @@ export function OfficeWorkspace({
             deskTheme={workspaceState.desk_theme}
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
+            myCustomModelUrl={myCustomModelUrl}
             statusNote={statusNote}
             isDnd={isDnd}
             hideHtmlOverlays={hasOpenModal}
@@ -1478,6 +1543,7 @@ export function OfficeWorkspace({
             bannerStyle={workspaceState.banner_style}
             leftScreenUrl={workspaceState.left_screen_url}
             leftScreenType={workspaceState.left_screen_type}
+            wallStickyNotes={wallStickyNotes}
             roomTheme={roomThemes.lobby}
             floorStyle={workspaceState.floor_style}
             wallColor={workspaceState.wall_color}
@@ -1485,6 +1551,7 @@ export function OfficeWorkspace({
             activeMeetingCount={meetingRooms.length}
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
+            myCustomModelUrl={myCustomModelUrl}
             activeMembers={activeMembers}
             myPosition={myPosition}
             teleportSeq={teleportSeq}
@@ -1495,6 +1562,7 @@ export function OfficeWorkspace({
             onClickColleague={(m) => setColleaguePopoverId(m.id)}
             onTriggerOwnerDoor={handleTriggerOwnerDoor}
             onTriggerMeetingDoor={() => setMeetingLobbyOpen(true)}
+            onOpenStickyWall={() => setStickyWallOpen(true)}
           />
         )}
       </main>
@@ -1636,6 +1704,7 @@ export function OfficeWorkspace({
       {deskTargetMember && (
         <VirtualDeskModal
           workspaceId={workspace.id}
+          inviteCode={workspaceState.invite_code}
           currentMember={currentMember}
           targetMember={deskTargetMember}
           livePresence={peers[deskTargetMember.id]}
@@ -1661,6 +1730,9 @@ export function OfficeWorkspace({
       <VirtualPhoneDrawer
         open={chatOpen}
         onClose={() => setChatOpen(false)}
+        workspaceId={workspaceState.id}
+        inviteCode={workspaceState.invite_code}
+        e2eeReady={chat.e2eeReady}
         currentMember={currentMember}
         allMembers={allMembers}
         peers={peers}
@@ -1681,14 +1753,38 @@ export function OfficeWorkspace({
         onCreateGroup={chat.createGroupChannel}
       />
 
-      {/* Wardrobe Modal (Outfit Color Customization — accessed via Bottom HUD) */}
+      {/* East-Wall Anonymous Sticky Notes Modal */}
+      {stickyWallOpen && (
+        <StickyNotesWallModal
+          workspaceId={workspaceState.id}
+          workspaceName={workspaceState.name}
+          currentUserId={currentMember.user_id}
+          currentMemberRole={currentMember.role}
+          notes={wallStickyNotes}
+          onClose={() => setStickyWallOpen(false)}
+          onNoteCreated={(note) => {
+            setWallStickyNotes((prev) =>
+              prev.some((n) => n.id === note.id) ? prev : [note, ...prev]
+            );
+          }}
+          onNoteDeleted={(noteId) => {
+            setWallStickyNotes((prev) => prev.filter((n) => n.id !== noteId));
+          }}
+        />
+      )}
+
+      {/* Wardrobe Modal (Outfit Color + Custom 3D .glb Avatar Model — accessed via Bottom HUD) */}
       {wardrobeOpen && (
         <WardrobeModal
+          workspaceId={workspaceState.id}
+          userId={currentMember.user_id}
           role={currentMember.role}
           displayName={currentMember.display_name}
           currentColor={myOutfitColor}
+          currentModelUrl={myCustomModelUrl}
           onClose={() => setWardrobeOpen(false)}
           onSaveColor={handleSaveOutfitColor}
+          onSaveCustomModel={handleSaveCustomModel}
         />
       )}
 

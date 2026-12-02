@@ -84,6 +84,19 @@ export interface Workspace {
   updated_at: string;
 }
 
+export type WallStickyNoteCategory = "公司建議" | "專案點子" | "團隊許願";
+export type WallStickyNoteColor = "yellow" | "pink" | "blue" | "green";
+
+export interface WallStickyNote {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  category: WallStickyNoteCategory;
+  content: string;
+  color: WallStickyNoteColor;
+  created_at: string;
+}
+
 export interface WorkspaceMember {
   id: string;
   workspace_id: string;
@@ -96,6 +109,7 @@ export interface WorkspaceMember {
   department?: string;
   job_title?: string;
   outfit_color?: string;
+  custom_model_url?: string | null;
   sticky_note: string;
   status_note: string;
   is_dnd: boolean;
@@ -194,6 +208,7 @@ export interface PresenceUserState {
   avatarUrl: string | null;
   avatarColor: string;
   outfitColor: string;
+  customModelUrl?: string | null;
   jobTitle: string;
   department: string;
   role: MemberRole;

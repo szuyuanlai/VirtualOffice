@@ -18,10 +18,13 @@ import type {
 } from "@/types/database";
 import { MessageBubble } from "./MessageBubble";
 import { VoiceRecorderButton } from "./VoiceRecorderButton";
+import { deriveAndSaveWorkspaceE2EEKey } from "@/utils/crypto";
 import {
   CheckSquare,
   Hash,
+  KeyRound,
   Loader2,
+  Lock,
   Paperclip,
   Search,
   Send,
@@ -35,6 +38,9 @@ import {
 interface VirtualPhoneDrawerProps {
   open: boolean;
   onClose: () => void;
+  workspaceId: string;
+  inviteCode: string;
+  e2eeReady: boolean;
   currentMember: WorkspaceMember;
   allMembers: WorkspaceMember[];
   peers: Record<string, PresenceUserState>;
@@ -62,6 +68,9 @@ interface VirtualPhoneDrawerProps {
 export function VirtualPhoneDrawer({
   open,
   onClose,
+  workspaceId,
+  inviteCode,
+  e2eeReady,
   currentMember,
   allMembers,
   peers,
@@ -103,6 +112,27 @@ export function VirtualPhoneDrawer({
     name?: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Local E2EE password unlock popover (when accessing from a new browser/device)
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [unlockPw, setUnlockPw] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
+
+  async function handleUnlockE2EE(e: React.FormEvent) {
+    e.preventDefault();
+    if (!unlockPw.trim()) return;
+    setUnlockBusy(true);
+    setError(null);
+    try {
+      await deriveAndSaveWorkspaceE2EEKey(workspaceId, unlockPw.trim(), inviteCode);
+      setUnlockPw("");
+      setUnlockOpen(false);
+    } catch (err) {
+      setError(formatSupabaseError(err, "衍生本機加密金鑰失敗"));
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -241,7 +271,32 @@ export function VirtualPhoneDrawer({
               <Smartphone className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">虛擬手機聊天室</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-white">虛擬手機聊天室</h2>
+                <button
+                  type="button"
+                  onClick={() => setUnlockOpen((v) => !v)}
+                  title={
+                    e2eeReady
+                      ? "訊息於本機透過 AES-GCM 端對端加密後才傳送至資料庫（點擊可更換本機金鑰）"
+                      : "此裝置尚未載入本機加密金鑰，點擊輸入公司加入密碼解鎖"
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                    e2eeReady
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                      : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                  }`}
+                >
+                  {e2eeReady ? (
+                    <Lock className="h-3 w-3" />
+                  ) : (
+                    <KeyRound className="h-3 w-3" />
+                  )}
+                  <span>
+                    {e2eeReady ? "端對端加密保護中" : "點此輸入密碼解鎖 E2EE"}
+                  </span>
+                </button>
+              </div>
               <p className="hidden text-[10px] text-slate-400 sm:block">
                 即時文字、圖片、影片、檔案與語音訊息
               </p>
@@ -291,6 +346,34 @@ export function VirtualPhoneDrawer({
             </button>
           </div>
         </div>
+
+        {/* Optional Local E2EE Key Unlock Strip (never transmits key to server) */}
+        {unlockOpen && (
+          <form
+            onSubmit={handleUnlockE2EE}
+            className="flex flex-wrap items-center gap-2 border-b border-emerald-500/25 bg-emerald-950/35 px-4 py-2.5 text-xs"
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span className="text-[11px] text-emerald-200">
+              輸入公司加入密碼於本機衍生 AES-GCM 金鑰（絕不傳送至伺服器）：
+            </span>
+            <input
+              type="password"
+              value={unlockPw}
+              onChange={(e) => setUnlockPw(e.target.value)}
+              placeholder="公司加入密碼"
+              className="w-40 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={unlockBusy || !unlockPw.trim()}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {unlockBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+              套用金鑰
+            </button>
+          </form>
+        )}
 
         {/* Desktop LINE Two-Column Split Body */}
         <div className="relative flex min-h-0 flex-1">

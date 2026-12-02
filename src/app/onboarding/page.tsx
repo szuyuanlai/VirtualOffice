@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { formatSupabaseError } from "@/lib/format";
 import { ensureUserProfile } from "@/lib/profile-sync";
+import { deriveAndSaveWorkspaceE2EEKey } from "@/utils/crypto";
 import {
   performSafeLogout,
   resolveAuthenticatedDestination,
@@ -173,9 +174,20 @@ export default function OnboardingPage() {
       );
       if (rpcErr) throw rpcErr;
 
-      const result = data as { status?: string; member_id?: string } | null;
+      const result = data as {
+        status?: string;
+        member_id?: string;
+        workspace_id?: string;
+      } | null;
       if (!result || !result.member_id) {
         throw new Error("伺服器未回傳加入結果，請確認已執行 supabase/fix_create_workspace.sql 後重試");
+      }
+
+      // Client-Side E2EE: derive AES-GCM key locally from join_password + invite_code
+      if (result.workspace_id) {
+        await deriveAndSaveWorkspaceE2EEKey(result.workspace_id, pw, code).catch(
+          () => {}
+        );
       }
 
       // 4. Verify current session can read back the created membership row before navigating
@@ -278,6 +290,15 @@ export default function OnboardingPage() {
         throw new Error(
           "公司已建立但無法讀取老闆成員權限（可能受 RLS 政策影響），請執行 supabase/fix_create_workspace.sql 後重試"
         );
+      }
+
+      // Client-Side E2EE: derive AES-GCM key locally from join_password + invite_code
+      if (created.join_password && created.invite_code) {
+        await deriveAndSaveWorkspaceE2EEKey(
+          created.workspace_id,
+          created.join_password,
+          created.invite_code
+        ).catch(() => {});
       }
 
       // 5. Save credentials briefly so /office can also show a copyable welcome banner

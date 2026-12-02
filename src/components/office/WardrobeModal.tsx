@@ -1,9 +1,28 @@
 "use client";
 
-import { useState } from "react";
-import { formatRoleLabel } from "@/lib/format";
+import { useEffect, useMemo, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
+import { formatRoleLabel, formatSupabaseError } from "@/lib/format";
+import {
+  inspectGlbAnimationsFromFile,
+  inspectGlbAnimationsFromUrl,
+  type ClassifiedAvatarClips,
+} from "@/lib/glb-inspector";
 import type { MemberRole } from "@/types/database";
-import { Check, Crown, Loader2, Palette, Shield, Shirt, User, X } from "lucide-react";
+import {
+  Box,
+  Check,
+  Crown,
+  Loader2,
+  Palette,
+  RotateCcw,
+  Shield,
+  Shirt,
+  Sparkles,
+  Upload,
+  User,
+  X,
+} from "lucide-react";
 
 const OUTFIT_PRESETS = [
   { name: "科技藍", hex: "#3b82f6" },
@@ -20,25 +39,46 @@ const OUTFIT_PRESETS = [
   { name: "珊瑚紅", hex: "#f43f5e" },
 ];
 
+const MAX_GLB_BYTES = 15 * 1024 * 1024; // 15MB
+
 interface WardrobeModalProps {
+  workspaceId: string;
+  userId: string;
   role: MemberRole;
   displayName: string;
   currentColor: string;
+  currentModelUrl?: string | null;
   onClose: () => void;
   onSaveColor: (newColor: string) => Promise<void>;
+  onSaveCustomModel: (modelUrl: string | null) => Promise<void>;
 }
 
 export function WardrobeModal({
+  workspaceId,
+  userId,
   role,
   displayName,
   currentColor,
+  currentModelUrl = null,
   onClose,
   onSaveColor,
+  onSaveCustomModel,
 }: WardrobeModalProps) {
+  const supabase = useMemo(() => createClient(), []);
   const [selectedColor, setSelectedColor] = useState(
     currentColor || "#3b82f6"
   );
   const [saving, setSaving] = useState(false);
+
+  // Custom 3D `.glb` Model Upload & Animation Detection state
+  const [modelUrl, setModelUrl] = useState<string | null>(currentModelUrl);
+  const [uploadingModel, setUploadingModel] = useState(false);
+  const [uploadStage, setUploadStage] = useState<string | null>(null);
+  const [inspectingModel, setInspectingModel] = useState(false);
+  const [clipInfo, setClipInfo] = useState<ClassifiedAvatarClips | null>(null);
+  const [resettingModel, setResettingModel] = useState(false);
+
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const roleStyleDescription =
@@ -47,6 +87,30 @@ export function WardrobeModal({
       : role === "manager"
       ? "部門主管造型：有領白襯衫＋層次西裝背心＋胸前銀色主管識別徽章"
       : "一般員工造型：簡約圓領休閒上衣＋俐落深色長褲";
+
+  // Automatically inspect existing `.glb` model animations when opening Wardrobe
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentModelUrl) {
+      setClipInfo(null);
+      return;
+    }
+    setInspectingModel(true);
+    void inspectGlbAnimationsFromUrl(currentModelUrl)
+      .then((info) => {
+        if (!cancelled) setClipInfo(info);
+      })
+      .catch(() => {
+        if (!cancelled) setClipInfo(null);
+      })
+      .finally(() => {
+        if (!cancelled) setInspectingModel(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentModelUrl]);
 
   async function handleSave() {
     setSaving(true);
@@ -61,9 +125,88 @@ export function WardrobeModal({
     }
   }
 
+  async function handleUploadGlb(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+
+    if (!file.name.toLowerCase().endsWith(".glb")) {
+      setError("請選擇副檔名為 .glb 的 3D 模型檔案");
+      e.target.value = "";
+      return;
+    }
+    if (file.size > MAX_GLB_BYTES) {
+      setError("模型檔案不可超過 15 MB，請壓縮後重新上傳");
+      e.target.value = "";
+      return;
+    }
+
+    setUploadingModel(true);
+    setUploadStage("正在解析 .glb 檔案並偵測內建動作...");
+    try {
+      // 1. Validate & inspect `.glb` animations right in the browser before uploading
+      const detected = await inspectGlbAnimationsFromFile(file);
+
+      // 2. Upload `.glb` to `workspace-assets/{workspaceId}/avatars/{userId}/...`
+      setUploadStage("正在上傳 3D 模型至雲端空間...");
+      const storagePath = `${workspaceId}/avatars/${userId}/avatar-${Date.now()}.glb`;
+      const { error: upErr } = await supabase.storage
+        .from("workspace-assets")
+        .upload(storagePath, file, {
+          contentType: "model/gltf-binary",
+          upsert: true,
+        });
+      if (upErr) throw upErr;
+
+      const { data: pub } = supabase.storage
+        .from("workspace-assets")
+        .getPublicUrl(storagePath);
+      const nextUrl = pub.publicUrl;
+
+      // 3. Persist custom_model_url to workspace_members & live Presence
+      setUploadStage("正在同步套用至大廳、老闆辦公室與會議室...");
+      await onSaveCustomModel(nextUrl);
+
+      setModelUrl(nextUrl);
+      setClipInfo(detected);
+      setNotice(
+        "自訂 3D 模型已上傳並自動統一角色高度，全辦公室成員畫面即時同步更新！"
+      );
+    } catch (err) {
+      setError(
+        formatSupabaseError(
+          err,
+          "上傳自訂 3D 模型失敗，請確認已執行 supabase/update_office_v7.sql"
+        )
+      );
+    } finally {
+      setUploadingModel(false);
+      setUploadStage(null);
+      e.target.value = "";
+    }
+  }
+
+  async function handleResetToDefaultAvatar() {
+    if (!modelUrl || resettingModel) return;
+    setResettingModel(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await onSaveCustomModel(null);
+      setModelUrl(null);
+      setClipInfo(null);
+      setNotice("已恢復系統預設 3D 角色造型！");
+    } catch (err) {
+      setError(formatSupabaseError(err, "恢復預設角色失敗"));
+    } finally {
+      setResettingModel(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md">
-      <div className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-700/80 bg-slate-900/95 shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-700/80 bg-slate-900/95 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
           <div className="flex items-center gap-2.5">
@@ -73,7 +216,7 @@ export function WardrobeModal({
             <div>
               <h2 className="text-base font-bold text-white">虛擬更衣室</h2>
               <p className="text-xs text-slate-400">
-                更換服裝主色，全辦公室 3D 角色將即時同步換裝
+                更換服裝配色或上傳個人專屬 .glb 3D 角色模型（全場景即時同步）
               </p>
             </div>
           </div>
@@ -86,35 +229,46 @@ export function WardrobeModal({
           </button>
         </div>
 
-        <div className="space-y-5 p-6">
+        <div className="flex-1 space-y-5 overflow-y-auto p-6">
           {/* Live Stylized Preview Card */}
           <div className="flex items-center gap-4 rounded-2xl border border-slate-800 bg-slate-950/75 p-4">
             <div className="relative flex h-20 w-20 shrink-0 flex-col items-center justify-center rounded-2xl bg-gradient-to-b from-slate-100 to-slate-200 shadow-inner">
-              {role === "owner" && (
-                <Crown className="mb-0.5 h-4 w-4 text-amber-500 drop-shadow" />
+              {modelUrl ? (
+                <div className="flex flex-col items-center justify-center text-indigo-600">
+                  <Box className="h-9 w-9" />
+                  <span className="mt-1 rounded bg-indigo-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                    3D GLB
+                  </span>
+                </div>
+              ) : (
+                <>
+                  {role === "owner" && (
+                    <Crown className="mb-0.5 h-4 w-4 text-amber-500 drop-shadow" />
+                  )}
+                  <div className="h-5 w-5 rounded-full bg-amber-100 ring-1 ring-slate-300" />
+                  <div
+                    className="relative mt-1 flex h-8 w-10 items-center justify-center rounded-t-xl rounded-b-md shadow"
+                    style={{ backgroundColor: selectedColor }}
+                  >
+                    {role === "owner" && (
+                      <>
+                        <div className="h-5 w-2.5 rounded-b bg-white" />
+                        <div className="absolute top-1.5 left-1.5 h-1.5 w-1.5 rounded-full bg-amber-300" />
+                      </>
+                    )}
+                    {role === "manager" && (
+                      <>
+                        <div className="absolute top-0 h-2 w-4 rounded-b bg-white" />
+                        <div className="absolute top-2.5 right-1.5 h-2 w-1.5 rounded-sm bg-slate-200" />
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-0.5 flex gap-1">
+                    <div className="h-2.5 w-3 rounded-b bg-slate-800" />
+                    <div className="h-2.5 w-3 rounded-b bg-slate-800" />
+                  </div>
+                </>
               )}
-              <div className="h-5 w-5 rounded-full bg-amber-100 ring-1 ring-slate-300" />
-              <div
-                className="relative mt-1 flex h-8 w-10 items-center justify-center rounded-t-xl rounded-b-md shadow"
-                style={{ backgroundColor: selectedColor }}
-              >
-                {role === "owner" && (
-                  <>
-                    <div className="h-5 w-2.5 rounded-b bg-white" />
-                    <div className="absolute top-1.5 left-1.5 h-1.5 w-1.5 rounded-full bg-amber-300" />
-                  </>
-                )}
-                {role === "manager" && (
-                  <>
-                    <div className="absolute top-0 h-2 w-4 rounded-b bg-white" />
-                    <div className="absolute top-2.5 right-1.5 h-2 w-1.5 rounded-sm bg-slate-200" />
-                  </>
-                )}
-              </div>
-              <div className="mt-0.5 flex gap-1">
-                <div className="h-2.5 w-3 rounded-b bg-slate-800" />
-                <div className="h-2.5 w-3 rounded-b bg-slate-800" />
-              </div>
             </div>
 
             <div className="min-w-0 flex-1">
@@ -134,7 +288,9 @@ export function WardrobeModal({
                 </span>
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                {roleStyleDescription}
+                {modelUrl
+                  ? "目前使用自訂 3D 角色模型（系統已自動統一標準高度並貼地對齊）"
+                  : roleStyleDescription}
               </p>
               <div className="mt-1.5 font-mono text-[11px] text-slate-300">
                 目前服裝色碼：{selectedColor.toUpperCase()}
@@ -142,10 +298,97 @@ export function WardrobeModal({
             </div>
           </div>
 
-          {/* Preset Swatches */}
-          <div>
-            <div className="mb-2.5 text-xs font-semibold text-slate-300">
-              精選服裝色票
+          {/* Section 1: Custom 3D Avatar Model (.glb) */}
+          <div className="space-y-3 rounded-2xl border border-indigo-500/30 bg-indigo-500/8 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-white">
+                <Box className="h-4 w-4 text-cyan-400" />
+                <span>自訂 3D 角色模型（.glb）</span>
+              </div>
+              {modelUrl && (
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  已套用自訂模型
+                </span>
+              )}
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              支援 <span className="font-mono text-cyan-300">.glb</span> 格式（上限 15 MB），系統將自動統一調整為標準角色高度、精準貼地，並自動偵測內建跑步／走路／待機動作。
+            </p>
+
+            {/* Upload Progress / Animation Detection Badge */}
+            {uploadingModel && uploadStage && (
+              <div className="flex items-center gap-2 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-200">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>{uploadStage}</span>
+              </div>
+            )}
+
+            {modelUrl && !uploadingModel && (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-[11px]">
+                {inspectingModel ? (
+                  <span className="inline-flex items-center gap-1.5 text-slate-400">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    正在偵測模型內建動畫片段...
+                  </span>
+                ) : clipInfo?.hasBuiltInAnimation ? (
+                  <div className="space-y-0.5 text-emerald-300">
+                    <div className="font-semibold">
+                      ✅ 已偵測到內建動作（將自動於移動時播放）
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {clipInfo.moveClip ? `移動：${clipInfo.moveClip}` : ""}
+                      {clipInfo.moveClip && clipInfo.idleClip ? " · " : ""}
+                      {clipInfo.idleClip ? `待機：${clipInfo.idleClip}` : ""}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="font-medium text-sky-300">
+                    ℹ️ 靜態模型（移動時套用基礎律動）
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500">
+                {uploadingModel ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                <span>{modelUrl ? "更換 .glb 模型" : "上傳 .glb 3D 模型"}</span>
+                <input
+                  type="file"
+                  accept=".glb,model/gltf-binary"
+                  disabled={uploadingModel}
+                  onChange={handleUploadGlb}
+                  className="hidden"
+                />
+              </label>
+
+              {modelUrl && (
+                <button
+                  type="button"
+                  disabled={uploadingModel || resettingModel}
+                  onClick={() => void handleResetToDefaultAvatar()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:border-rose-400/50 hover:text-rose-200 disabled:opacity-50"
+                >
+                  {resettingModel ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  )}
+                  <span>恢復系統預設角色</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Section 2: Outfit Color Customization (for System Default Avatar) */}
+          <div className="space-y-3">
+            <div className="text-xs font-semibold text-slate-300">
+              系統角色服裝色票
             </div>
             <div className="grid grid-cols-6 gap-2.5">
               {OUTFIT_PRESETS.map((swatch) => {
@@ -169,26 +412,32 @@ export function WardrobeModal({
                 );
               })}
             </div>
+
+            <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/60 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs text-slate-300">
+                <Palette className="h-4 w-4 text-indigo-400" />
+                <span>自訂服裝調色盤</span>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="color"
+                  value={selectedColor}
+                  onChange={(e) => setSelectedColor(e.target.value)}
+                  className="h-8 w-12 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
+                />
+                <span className="font-mono text-xs text-slate-300">
+                  {selectedColor.toUpperCase()}
+                </span>
+              </label>
+            </div>
           </div>
 
-          {/* Custom Color Picker */}
-          <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/60 px-4 py-3">
-            <div className="flex items-center gap-2 text-xs text-slate-300">
-              <Palette className="h-4 w-4 text-indigo-400" />
-              <span>自訂調色盤</span>
+          {notice && (
+            <div className="flex items-start gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-200">
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+              <span>{notice}</span>
             </div>
-            <label className="flex cursor-pointer items-center gap-2">
-              <input
-                type="color"
-                value={selectedColor}
-                onChange={(e) => setSelectedColor(e.target.value)}
-                className="h-8 w-12 cursor-pointer rounded-lg border border-slate-700 bg-transparent"
-              />
-              <span className="font-mono text-xs text-slate-300">
-                {selectedColor.toUpperCase()}
-              </span>
-            </label>
-          </div>
+          )}
 
           {error && (
             <div className="rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
@@ -197,13 +446,13 @@ export function WardrobeModal({
           )}
 
           {/* Actions */}
-          <div className="flex justify-end gap-2.5">
+          <div className="flex justify-end gap-2.5 pt-1">
             <button
               type="button"
               onClick={onClose}
               className="rounded-xl border border-slate-700 px-4 py-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
             >
-              取消
+              關閉
             </button>
             <button
               type="button"
@@ -212,7 +461,7 @@ export function WardrobeModal({
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>套用新服裝顏色</span>
+              <span>套用服裝顏色</span>
             </button>
           </div>
         </div>

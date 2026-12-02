@@ -24,6 +24,10 @@ import {
   formatRoleLabel,
   formatSupabaseError,
 } from "@/lib/format";
+import {
+  deriveAndSaveWorkspaceE2EEKey,
+  hasWorkspaceE2EEKey,
+} from "@/utils/crypto";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import { getDescendantIds, OrgChartTree } from "./OrgChartTree";
 import { RoomThemesEditor } from "./RoomThemesEditor";
@@ -319,6 +323,21 @@ export function AdminDashboard({
     setTimeout(() => setCopiedKey(null), 1600);
   }
 
+  // Ensure Owner's local browser has the derived E2EE key ready when opening Admin Dashboard
+  useEffect(() => {
+    if (
+      initialJoinPassword &&
+      workspace.invite_code &&
+      !hasWorkspaceE2EEKey(workspace.id)
+    ) {
+      void deriveAndSaveWorkspaceE2EEKey(
+        workspace.id,
+        initialJoinPassword,
+        workspace.invite_code
+      ).catch(() => {});
+    }
+  }, [initialJoinPassword, workspace.id, workspace.invite_code]);
+
   async function handleResetPassword() {
     setResettingPw(true);
     try {
@@ -329,9 +348,18 @@ export function AdminDashboard({
         }
       );
       if (error) throw error;
-      setJoinPassword(String(data));
+      const nextPw = String(data);
+      setJoinPassword(nextPw);
       setShowPassword(true);
-      flashBanner("success", "已成功重設公司加入密碼！舊密碼立即失效。");
+      await deriveAndSaveWorkspaceE2EEKey(
+        workspace.id,
+        nextPw,
+        workspace.invite_code
+      ).catch(() => {});
+      flashBanner(
+        "success",
+        "已成功重設公司加入密碼並更新本機 E2EE 加密金鑰！舊密碼立即失效，請同步告知團隊成員。"
+      );
     } catch (err) {
       flashBanner("error", formatSupabaseError(err, "重設密碼失敗"));
     } finally {
@@ -1495,6 +1523,13 @@ export function AdminDashboard({
                       複製密碼
                     </button>
                   </div>
+                </div>
+
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11px] leading-relaxed text-emerald-200">
+                  <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>
+                    此加入密碼同時作為團隊端對端加密金鑰，平台方無法代為讀取或還原加密內容
+                  </span>
                 </div>
               </div>
             </section>

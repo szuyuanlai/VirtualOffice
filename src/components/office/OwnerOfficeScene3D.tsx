@@ -29,6 +29,7 @@ export interface OwnerOfficeScene3DProps {
   deskTheme?: DeskTheme;
   currentMember: WorkspaceMember;
   myOutfitColor: string;
+  myCustomModelUrl?: string | null;
   statusNote: string;
   isDnd: boolean;
   hideHtmlOverlays: boolean;
@@ -332,6 +333,7 @@ function OwnerOfficeWorld({
   floorStyle = "warm_wood",
   currentMember,
   myOutfitColor,
+  myCustomModelUrl = null,
   statusNote,
   isDnd,
   hideHtmlOverlays,
@@ -351,6 +353,8 @@ function OwnerOfficeWorld({
   const [deskHovered, setDeskHovered] = useState(false);
 
   const [avatarPos, setAvatarPos] = useState<[number, number]>([0.4, -2.5]);
+  const [ownerIsMoving, setOwnerIsMoving] = useState(false);
+  const ownerMovingRef = useRef(false);
   const posRef = useRef<[number, number]>([0.4, -2.5]);
   const targetRef = useRef<[number, number] | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
@@ -433,6 +437,11 @@ function OwnerOfficeWorld({
         [x, z] = clampSuitePos(x, z);
         moved = true;
       }
+    }
+
+    if (moved !== ownerMovingRef.current) {
+      ownerMovingRef.current = moved;
+      setOwnerIsMoving(moved);
     }
 
     if (moved) {
@@ -785,6 +794,8 @@ function OwnerOfficeWorld({
         department={currentMember.department}
         jobTitle={currentMember.job_title}
         outfitColor={myOutfitColor || currentMember.outfit_color || "#1e293b"}
+        customModelUrl={myCustomModelUrl ?? currentMember.custom_model_url ?? null}
+        isMoving={ownerIsMoving}
         statusNote={statusNote}
         isDnd={isDnd}
         isSelf

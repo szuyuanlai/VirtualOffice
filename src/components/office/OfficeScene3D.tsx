@@ -21,6 +21,7 @@ import {
   normalizeBannerStyle,
 } from "@/lib/office-theme";
 import { AvatarMesh3D } from "./AvatarMesh3D";
+import { EastStickyNotesBoard3D } from "./EastStickyNotesBoard3D";
 import { CustomFloorMesh, StudioEnvironment } from "./StudioEnvironment";
 import type {
   BannerStyle,
@@ -30,6 +31,7 @@ import type {
   PresenceUserState,
   RoomColorSet,
   WallColor,
+  WallStickyNote,
   WorkspaceMember,
 } from "@/types/database";
 
@@ -43,6 +45,7 @@ export interface OfficeScene3DProps {
   bannerStyle?: BannerStyle;
   leftScreenUrl?: string | null;
   leftScreenType?: LeftScreenType;
+  wallStickyNotes: WallStickyNote[];
   roomTheme?: RoomColorSet;
   floorStyle?: FloorStyle;
   wallColor?: WallColor;
@@ -50,6 +53,7 @@ export interface OfficeScene3DProps {
   activeMeetingCount: number;
   currentMember: WorkspaceMember;
   myOutfitColor: string;
+  myCustomModelUrl?: string | null;
   activeMembers: WorkspaceMember[];
   myPosition: [number, number];
   teleportSeq: number;
@@ -60,6 +64,7 @@ export interface OfficeScene3DProps {
   onClickColleague: (member: WorkspaceMember) => void;
   onTriggerOwnerDoor: () => void;
   onTriggerMeetingDoor: () => void;
+  onOpenStickyWall: () => void;
 }
 
 /**
@@ -1792,11 +1797,13 @@ function OfficeWorld({
   bannerStyle,
   leftScreenUrl,
   leftScreenType,
+  wallStickyNotes,
   roomTheme,
   floorStyle = "light_tile",
   activeMeetingCount,
   currentMember,
   myOutfitColor,
+  myCustomModelUrl = null,
   activeMembers,
   myPosition,
   teleportSeq,
@@ -1807,10 +1814,13 @@ function OfficeWorld({
   onClickColleague,
   onTriggerOwnerDoor,
   onTriggerMeetingDoor,
+  onOpenStickyWall,
 }: OfficeScene3DProps) {
   const myPosRef = useRef<[number, number]>(myPosition);
   const targetPosRef = useRef<[number, number] | null>(null);
   const [clickMarker, setClickMarker] = useState<[number, number] | null>(null);
+  const [myIsMoving, setMyIsMoving] = useState(false);
+  const myMovingRef = useRef(false);
   const keysRef = useRef<Set<string>>(new Set());
   const lastBroadcastPosRef = useRef<[number, number]>(myPosition);
   const meetingDoorArmedRef = useRef(true);
@@ -1915,6 +1925,11 @@ function OfficeWorld({
         [x, z] = clampDynamicPosition(layout, x, z);
         moved = true;
       }
+    }
+
+    if (moved !== myMovingRef.current) {
+      myMovingRef.current = moved;
+      setMyIsMoving(moved);
     }
 
     if (moved) {
@@ -2041,11 +2056,23 @@ function OfficeWorld({
         <boxGeometry args={[0.28, 5.56, floor.depth + 0.28]} />
         <meshStandardMaterial color={wallPalette.sideHex} roughness={0.85} />
       </mesh>
-      {/* East Wall */}
-      <mesh position={[floor.maxX + 0.14, 1.05, floor.centerZ]} receiveShadow>
-        <boxGeometry args={[0.28, 2.1, floor.depth]} />
+      {/* Tall East (Right) Wall hosting the Anonymous Sticky Notes Corkboard */}
+      <mesh position={[floor.maxX + 0.14, 2.78, floor.centerZ]} receiveShadow>
+        <boxGeometry args={[0.28, 5.56, floor.depth + 0.28]} />
         <meshStandardMaterial color={wallPalette.sideHex} roughness={0.85} />
       </mesh>
+
+      {/* East-Wall Large Anonymous Sticky Notes Corkboard (Realtime synced) */}
+      <EastStickyNotesBoard3D
+        x={floor.maxX - 0.12}
+        y={2.75}
+        z={layout.westWallScreen.z}
+        width={Math.min(7.6, Math.max(5.8, layout.westWallScreen.width * 0.92))}
+        height={Math.min(4.4, Math.max(3.4, layout.westWallScreen.height * 0.92))}
+        notes={wallStickyNotes}
+        hideHtmlOverlays={hideHtmlOverlays}
+        onClickBoard={onOpenStickyWall}
+      />
 
       {/* North-Wall Top Customizable Company Signboard (centered strictly ABOVE Poster & Whiteboard) */}
       <CompanyBannerSign3D
@@ -2201,7 +2228,7 @@ function OfficeWorld({
         </mesh>
       )}
 
-      {/* Current User 3-Tier Avatar */}
+      {/* Current User 3-Tier or Custom .glb Avatar */}
       <AvatarMesh3D
         x={myPosition[0]}
         z={myPosition[1]}
@@ -2210,13 +2237,15 @@ function OfficeWorld({
         department={currentMember.department}
         jobTitle={currentMember.job_title}
         outfitColor={myOutfitColor || currentMember.outfit_color || "#3b82f6"}
+        customModelUrl={myCustomModelUrl ?? currentMember.custom_model_url ?? null}
+        isMoving={myIsMoving}
         statusNote={myPeer?.statusNote ?? currentMember.status_note}
         isDnd={myPeer?.isDnd ?? currentMember.is_dnd}
         isSelf
         hideHtmlOverlays={hideHtmlOverlays}
       />
 
-      {/* Online Main-Office Colleagues 3-Tier Avatars */}
+      {/* Online Main-Office Colleagues 3-Tier or Custom .glb Avatars */}
       {otherMainOfficePeers.map((peer) => {
         const mem = memberById.get(peer.memberId);
         return (
@@ -2234,6 +2263,7 @@ function OfficeWorld({
               peer.avatarColor ||
               "#3b82f6"
             }
+            customModelUrl={peer.customModelUrl ?? mem?.custom_model_url ?? null}
             statusNote={peer.statusNote}
             isDnd={peer.isDnd}
             isSelf={false}

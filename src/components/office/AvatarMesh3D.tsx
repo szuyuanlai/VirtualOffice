@@ -5,8 +5,19 @@ import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
 import * as THREE from "three";
 import { getStatusIndicator } from "@/lib/format";
+import {
+  CUSTOM_AVATAR_TARGET_HEIGHT,
+  SafeCustomAvatarMesh,
+} from "./CustomAvatarMesh";
 import type { MemberRole } from "@/types/database";
 import { Mic, MicOff } from "lucide-react";
+
+function normalizeAngleDelta(delta: number): number {
+  let a = delta;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
 
 export interface AvatarMesh3DProps {
   x: number;
@@ -17,6 +28,9 @@ export interface AvatarMesh3DProps {
   department?: string;
   jobTitle?: string;
   outfitColor: string;
+  customModelUrl?: string | null;
+  isMoving?: boolean;
+  isSeated?: boolean;
   statusNote: string;
   isDnd: boolean;
   isSelf: boolean;
@@ -45,6 +59,9 @@ export function AvatarMesh3D({
   department,
   jobTitle,
   outfitColor,
+  customModelUrl = null,
+  isMoving = false,
+  isSeated = false,
   statusNote,
   isDnd,
   isSelf,
@@ -55,6 +72,7 @@ export function AvatarMesh3D({
 }: AvatarMesh3DProps) {
   const groupRef = useRef<THREE.Group | null>(null);
   const posRef = useRef(new THREE.Vector3(x, 0, z));
+  const targetRotYRef = useRef<number>(fixedRotationY ?? 0);
   const [isHovered, setIsHovered] = useState(false);
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -96,19 +114,29 @@ export function AvatarMesh3D({
     const dz = target.z - posRef.current.z;
     const dist = Math.hypot(dx, dz);
 
-    if (dist > 0.01) {
+    if (dist > 0.008) {
       const step = Math.min(1, delta * 9);
       posRef.current.lerp(target, step);
       grp.position.set(posRef.current.x, 0, posRef.current.z);
-      if (fixedRotationY === undefined) {
-        grp.rotation.y = Math.atan2(dx, dz);
+      if (fixedRotationY === undefined && dist > 0.012) {
+        targetRotYRef.current = Math.atan2(dx, dz);
       }
     } else {
+      posRef.current.set(x, 0, z);
       grp.position.set(x, 0, z);
     }
 
     if (fixedRotationY !== undefined) {
       grp.rotation.y = fixedRotationY;
+      targetRotYRef.current = fixedRotationY;
+    } else {
+      // Smooth shortest-angle Y-axis interpolation so the avatar always turns naturally toward movement direction
+      const angleDiff = normalizeAngleDelta(
+        targetRotYRef.current - grp.rotation.y
+      );
+      if (Math.abs(angleDiff) > 0.002) {
+        grp.rotation.y += angleDiff * Math.min(1, delta * 12);
+      }
     }
   });
 
@@ -130,53 +158,22 @@ export function AvatarMesh3D({
 
   const statusDotClass = indicator.dotClass;
 
-  const labelPosY =
-    role === "owner"
-      ? showMicStatus
-        ? 2.28
-        : 2.02
-      : showMicStatus
-      ? 2.12
-      : 1.88;
+  const hasCustomModel = Boolean(customModelUrl?.trim());
+  const labelPosY = hasCustomModel
+    ? showMicStatus
+      ? CUSTOM_AVATAR_TARGET_HEIGHT + 0.56
+      : CUSTOM_AVATAR_TARGET_HEIGHT + 0.32
+    : role === "owner"
+    ? showMicStatus
+      ? 2.28
+      : 2.02
+    : showMicStatus
+    ? 2.12
+    : 1.88;
 
-  return (
-    <group
-      ref={groupRef}
-      position={[x, 0, z]}
-      rotation={[0, fixedRotationY ?? 0, 0]}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        handleHoverEnter();
-      }}
-      onPointerOut={(e) => {
-        e.stopPropagation();
-        handleHoverLeave();
-      }}
-      onClick={(e) => {
-        if (!isSelf && onClick) {
-          e.stopPropagation();
-          onClick();
-        }
-      }}
-    >
-      {/* Ground selection ring (Owner gets golden halo ring) */}
-      <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.42, 0.54, 28]} />
-        <meshBasicMaterial
-          color={
-            role === "owner"
-              ? "#f59e0b"
-              : isSelf
-              ? "#4f46e5"
-              : isHovered
-              ? "#10b981"
-              : indicator.hex
-          }
-          transparent
-          opacity={role === "owner" || isSelf || isHovered ? 0.85 : 0.5}
-        />
-      </mesh>
-
+  // Built-in 3-Tier System Avatar (used directly when no custom `.glb` is set, or as Suspense/ErrorBoundary fallback)
+  const defaultAvatarBody = (
+    <>
       {/* Dark Trousers (Twin Legs) */}
       <mesh position={[-0.12, 0.25, 0]} castShadow>
         <capsuleGeometry args={[0.095, 0.26, 6, 12]} />
@@ -344,6 +341,58 @@ export function AvatarMesh3D({
             </mesh>
           ))}
         </group>
+      )}
+    </>
+  );
+
+  return (
+    <group
+      ref={groupRef}
+      position={[x, 0, z]}
+      rotation={[0, fixedRotationY ?? 0, 0]}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        handleHoverEnter();
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        handleHoverLeave();
+      }}
+      onClick={(e) => {
+        if (!isSelf && onClick) {
+          e.stopPropagation();
+          onClick();
+        }
+      }}
+    >
+      {/* Ground selection ring (Owner gets golden halo ring) */}
+      <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.42, 0.54, 28]} />
+        <meshBasicMaterial
+          color={
+            role === "owner"
+              ? "#f59e0b"
+              : isSelf
+              ? "#4f46e5"
+              : isHovered
+              ? "#10b981"
+              : indicator.hex
+          }
+          transparent
+          opacity={role === "owner" || isSelf || isHovered ? 0.85 : 0.5}
+        />
+      </mesh>
+
+      {/* Custom `.glb` 3D Model (with auto-scale, floor alignment, built-in animations & safe fallback) OR System Avatar */}
+      {hasCustomModel && customModelUrl ? (
+        <SafeCustomAvatarMesh
+          url={customModelUrl}
+          isMoving={isMoving}
+          isSeated={isSeated}
+          fallback={defaultAvatarBody}
+        />
+      ) : (
+        defaultAvatarBody
       )}
 
       {/* Overhead Screen-Space <Html> Label (zIndexRange={[10, 0]} strictly below z-50 modals;

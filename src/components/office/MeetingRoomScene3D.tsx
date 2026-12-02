@@ -33,6 +33,7 @@ export interface MeetingRoomScene3DProps {
   deskTheme?: DeskTheme;
   currentMember: WorkspaceMember;
   myOutfitColor: string;
+  myCustomModelUrl?: string | null;
   mySeatIndex: number | null;
   myPosition: [number, number];
   teleportSeq: number;
@@ -590,6 +591,7 @@ function MeetingRoomWorld({
   floorStyle = "light_tile",
   currentMember,
   myOutfitColor,
+  myCustomModelUrl = null,
   mySeatIndex,
   attendees,
   activeMembers,
@@ -797,6 +799,13 @@ function MeetingRoomWorld({
                 ? myOutfitColor || currentMember.outfit_color || "#3b82f6"
                 : peer.outfitColor || mem?.outfit_color || "#3b82f6"
             }
+            customModelUrl={
+              isSelf
+                ? myCustomModelUrl ?? currentMember.custom_model_url ?? null
+                : peer.customModelUrl ?? mem?.custom_model_url ?? null
+            }
+            isMoving={false}
+            isSeated
             statusNote={peer.statusNote || "開會中"}
             isDnd={peer.isDnd}
             isSelf={isSelf}

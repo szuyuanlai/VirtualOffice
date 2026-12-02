@@ -12,6 +12,13 @@ import {
   getStatusIndicator,
 } from "@/lib/format";
 import { UserAvatar } from "@/components/common/UserAvatar";
+import {
+  decryptText,
+  deriveAndSaveWorkspaceE2EEKey,
+  encryptText,
+  loadWorkspaceE2EEKey,
+  subscribeWorkspaceE2EEKeyChange,
+} from "@/utils/crypto";
 import type {
   DeskEvent,
   DeskSubmission,
@@ -26,6 +33,7 @@ import {
   Download,
   EyeOff,
   FileUp,
+  KeyRound,
   Loader2,
   Lock,
   MessageSquare,
@@ -43,6 +51,7 @@ import {
 
 interface VirtualDeskModalProps {
   workspaceId: string;
+  inviteCode: string;
   currentMember: WorkspaceMember;
   targetMember: WorkspaceMember;
   livePresence?: PresenceUserState;
@@ -61,6 +70,7 @@ function formatLocalDateTimeValue(date: Date): string {
 
 export function VirtualDeskModal({
   workspaceId,
+  inviteCode,
   currentMember,
   targetMember,
   livePresence,
@@ -146,6 +156,51 @@ export function VirtualDeskModal({
   const [stickySaved, setStickySaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Client-Side E2EE Key state for personal Todos & Calendar events
+  const [e2eeReady, setE2eeReady] = useState(false);
+  const [e2eeVersion, setE2eeVersion] = useState(0);
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [unlockPw, setUnlockPw] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const e2eeKeyRef = useRef<CryptoKey | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncKey = async () => {
+      const key = await loadWorkspaceE2EEKey(workspaceId);
+      if (cancelled) return;
+      e2eeKeyRef.current = key;
+      setE2eeReady(Boolean(key));
+      setE2eeVersion((v) => v + 1);
+    };
+    void syncKey();
+    const unsub = subscribeWorkspaceE2EEKeyChange((changedId) => {
+      if (changedId === workspaceId) {
+        void syncKey();
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [workspaceId]);
+
+  async function handleUnlockE2EE(e: React.FormEvent) {
+    e.preventDefault();
+    if (!unlockPw.trim()) return;
+    setUnlockBusy(true);
+    setError(null);
+    try {
+      await deriveAndSaveWorkspaceE2EEKey(workspaceId, unlockPw.trim(), inviteCode);
+      setUnlockPw("");
+      setUnlockOpen(false);
+    } catch (err) {
+      setError(formatSupabaseError(err, "衍生本機加密金鑰失敗"));
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
+
   useEffect(() => {
     setStickyText(targetMember.sticky_note || "");
   }, [targetMember.id, targetMember.sticky_note]);
@@ -155,7 +210,7 @@ export function VirtualDeskModal({
     setLoading(true);
     setError(null);
     try {
-      const [{ data: tData }, { data: eData }, { data: sData }] =
+      const [{ data: tData }, { data: eData }, { data: sData }, key] =
         await Promise.all([
           supabase
             .from("desk_todos")
@@ -173,21 +228,37 @@ export function VirtualDeskModal({
             .select("*")
             .eq("member_id", targetMember.id)
             .order("created_at", { ascending: false }),
+          loadWorkspaceE2EEKey(workspaceId),
         ]);
 
-      setTodos((tData ?? []) as DeskTodo[]);
-      setEvents((eData ?? []) as DeskEvent[]);
+      e2eeKeyRef.current = key;
+      const decryptedTodos = await Promise.all(
+        ((tData ?? []) as DeskTodo[]).map(async (todo) => ({
+          ...todo,
+          title: await decryptText(todo.title, key),
+        }))
+      );
+      const decryptedEvents = await Promise.all(
+        ((eData ?? []) as DeskEvent[]).map(async (ev) => ({
+          ...ev,
+          title: await decryptText(ev.title, key),
+          description: await decryptText(ev.description, key),
+        }))
+      );
+
+      setTodos(decryptedTodos);
+      setEvents(decryptedEvents);
       setSubmissions((sData ?? []) as DeskSubmission[]);
     } catch (err) {
       setError(formatSupabaseError(err, "載入辦公桌資料失敗"));
     } finally {
       setLoading(false);
     }
-  }, [canViewPrivate, supabase, targetMember.id]);
+  }, [canViewPrivate, supabase, targetMember.id, workspaceId]);
 
   useEffect(() => {
     void loadPrivateDesk();
-  }, [loadPrivateDesk]);
+  }, [e2eeVersion, loadPrivateDesk]);
 
   async function handleSaveSticky() {
     if (!isSelf) return;
@@ -210,22 +281,25 @@ export function VirtualDeskModal({
 
   async function handleAddTodo(e: React.FormEvent) {
     e.preventDefault();
-    if (!isSelf || !todoTitle.trim()) return;
+    const rawTitle = todoTitle.trim();
+    if (!isSelf || !rawTitle) return;
+    const key = e2eeKeyRef.current ?? (await loadWorkspaceE2EEKey(workspaceId));
+    const encryptedTitle = key ? await encryptText(rawTitle, key) : rawTitle;
     const { data, error: err } = await supabase
       .from("desk_todos")
       .insert({
         workspace_id: workspaceId,
         member_id: currentMember.id,
-        title: todoTitle.trim(),
+        title: encryptedTitle,
         priority: todoPriority,
       })
       .select()
       .single();
     if (err) {
-      setError(err.message);
+      setError(formatSupabaseError(err, "新增待辦失敗"));
       return;
     }
-    setTodos((prev) => [data as DeskTodo, ...prev]);
+    setTodos((prev) => [{ ...(data as DeskTodo), title: rawTitle }, ...prev]);
     setTodoTitle("");
   }
 
@@ -249,33 +323,41 @@ export function VirtualDeskModal({
 
   async function handleAddEvent(e: React.FormEvent) {
     e.preventDefault();
-    if (!isSelf || !eventTitle.trim()) return;
+    const rawTitle = eventTitle.trim();
+    const rawDesc = eventDesc.trim();
+    if (!isSelf || !rawTitle) return;
     const startIso = new Date(eventStart).toISOString();
     const endIso = new Date(eventEnd).toISOString();
     if (endIso < startIso) {
       setError("結束時間不可早於開始時間");
       return;
     }
+    const key = e2eeKeyRef.current ?? (await loadWorkspaceE2EEKey(workspaceId));
+    const encryptedTitle = key ? await encryptText(rawTitle, key) : rawTitle;
+    const encryptedDesc =
+      key && rawDesc ? await encryptText(rawDesc, key) : rawDesc;
+
     const { data, error: err } = await supabase
       .from("desk_events")
       .insert({
         workspace_id: workspaceId,
         member_id: currentMember.id,
-        title: eventTitle.trim(),
-        description: eventDesc.trim(),
+        title: encryptedTitle,
+        description: encryptedDesc,
         start_time: startIso,
         end_time: endIso,
       })
       .select()
       .single();
     if (err) {
-      setError(err.message);
+      setError(formatSupabaseError(err, "新增排程失敗"));
       return;
     }
     setEvents((prev) =>
-      [...prev, data as DeskEvent].sort((a, b) =>
-        a.start_time.localeCompare(b.start_time)
-      )
+      [
+        ...prev,
+        { ...(data as DeskEvent), title: rawTitle, description: rawDesc },
+      ].sort((a, b) => a.start_time.localeCompare(b.start_time))
     );
     setEventTitle("");
     setEventDesc("");
@@ -397,6 +479,32 @@ export function VirtualDeskModal({
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Client-Side E2EE Security Status Badge */}
+            {canViewPrivate && (
+              <button
+                type="button"
+                onClick={() => setUnlockOpen((v) => !v)}
+                title={
+                  e2eeReady
+                    ? "今日待辦與個人行事曆已透過本機 AES-GCM 端對端加密保護"
+                    : "此裝置尚未載入本機加密金鑰，點擊輸入公司加入密碼解鎖"
+                }
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  e2eeReady
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                    : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                }`}
+              >
+                {e2eeReady ? (
+                  <Lock className="h-3 w-3" />
+                ) : (
+                  <KeyRound className="h-3 w-3" />
+                )}
+                <span>
+                  {e2eeReady ? "端對端加密保護中" : "解鎖 E2EE 金鑰"}
+                </span>
+              </button>
+            )}
             {!isSelf && (
               <>
                 <button
@@ -432,6 +540,34 @@ export function VirtualDeskModal({
             </button>
           </div>
         </div>
+
+        {/* Optional Local E2EE Key Unlock Strip */}
+        {canViewPrivate && unlockOpen && (
+          <form
+            onSubmit={handleUnlockE2EE}
+            className="flex flex-wrap items-center gap-2 border-b border-emerald-500/25 bg-emerald-950/35 px-6 py-2.5 text-xs"
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span className="text-[11px] text-emerald-200">
+              輸入公司加入密碼於本機衍生 AES-GCM 金鑰，保護您的待辦與行事曆內容：
+            </span>
+            <input
+              type="password"
+              value={unlockPw}
+              onChange={(e) => setUnlockPw(e.target.value)}
+              placeholder="公司加入密碼"
+              className="w-40 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={unlockBusy || !unlockPw.trim()}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {unlockBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+              套用金鑰
+            </button>
+          </form>
+        )}
 
         {/* Body */}
         <div className="grid flex-1 gap-6 overflow-y-auto p-6 md:grid-cols-3">

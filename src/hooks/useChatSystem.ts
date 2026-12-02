@@ -8,6 +8,13 @@ import {
   playMessageChime,
   sendDesktopMessageNotification,
 } from "@/lib/notifications";
+import {
+  decryptText,
+  encryptText,
+  isEncryptedPayload,
+  loadWorkspaceE2EEKey,
+  subscribeWorkspaceE2EEKeyChange,
+} from "@/utils/crypto";
 import type {
   ChannelMemberRow,
   ChatChannel,
@@ -68,6 +75,47 @@ export function useChatSystem({
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [loadingChannels, setLoadingChannels] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [e2eeReady, setE2eeReady] = useState(false);
+  const [e2eeVersion, setE2eeVersion] = useState(0);
+  const e2eeKeyRef = useRef<CryptoKey | null>(null);
+
+  // Hydrate workspace AES-GCM CryptoKey from browser localStorage (never fetched from Supabase)
+  useEffect(() => {
+    let cancelled = false;
+    const syncKey = async () => {
+      const key = await loadWorkspaceE2EEKey(workspaceId);
+      if (cancelled) return;
+      e2eeKeyRef.current = key;
+      setE2eeReady(Boolean(key));
+      setE2eeVersion((v) => v + 1);
+    };
+    void syncKey();
+
+    const unsub = subscribeWorkspaceE2EEKeyChange((changedWsId) => {
+      if (changedWsId === workspaceId) {
+        void syncKey();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [workspaceId]);
+
+  const decryptMessageRow = useCallback(
+    async (msg: ChatMessage): Promise<ChatMessage> => {
+      if (!msg.content || !isEncryptedPayload(msg.content)) return msg;
+      const key =
+        e2eeKeyRef.current ?? (await loadWorkspaceE2EEKey(workspaceId));
+      if (key && !e2eeKeyRef.current) {
+        e2eeKeyRef.current = key;
+      }
+      const plain = await decryptText(msg.content, key);
+      return { ...msg, content: plain };
+    },
+    [workspaceId]
+  );
 
   const memberMap = useMemo(() => {
     const map = new Map<string, WorkspaceMember>();
@@ -161,12 +209,21 @@ export function useChatSystem({
       setChannels(loadedChannels);
       setChannelMembers(loadedCMs);
 
-      // Compute latest message preview per channel for left LINE sidebar
-      const latestMap: Record<string, ChatMessage> = {};
+      // Compute latest message preview per channel for left LINE sidebar (decrypting E2EE payloads)
+      const latestRaw: ChatMessage[] = [];
+      const seenCids = new Set<string>();
       ((recentMsgs ?? []) as ChatMessage[]).forEach((m) => {
-        if (!latestMap[m.channel_id]) {
-          latestMap[m.channel_id] = m;
+        if (!seenCids.has(m.channel_id)) {
+          seenCids.add(m.channel_id);
+          latestRaw.push(m);
         }
+      });
+      const decryptedLatest = await Promise.all(
+        latestRaw.map((m) => decryptMessageRow(m))
+      );
+      const latestMap: Record<string, ChatMessage> = {};
+      decryptedLatest.forEach((m) => {
+        latestMap[m.channel_id] = m;
       });
       setLastMessageByChannel((prev) => {
         const merged = { ...prev };
@@ -175,7 +232,9 @@ export function useChatSystem({
           if (
             !cur ||
             new Date(msg.created_at).getTime() >=
-              new Date(cur.created_at).getTime()
+              new Date(cur.created_at).getTime() ||
+            isEncryptedPayload(cur.content) ||
+            cur.content.startsWith("🔒 [")
           ) {
             merged[cid] = msg;
           }
@@ -213,7 +272,13 @@ export function useChatSystem({
     } finally {
       setLoadingChannels(false);
     }
-  }, [currentMember.id, setActiveChannelId, supabase, workspaceId]);
+  }, [
+    currentMember.id,
+    decryptMessageRow,
+    setActiveChannelId,
+    supabase,
+    workspaceId,
+  ]);
 
   const loadChannelsRef = useRef(loadChannelsAndUnread);
   loadChannelsRef.current = loadChannelsAndUnread;
@@ -232,7 +297,7 @@ export function useChatSystem({
     return () => {
       subscription.unsubscribe();
     };
-  }, [loadChannelsAndUnread, supabase]);
+  }, [e2eeVersion, loadChannelsAndUnread, supabase]);
 
   const markChannelRead = useCallback(
     async (channelId: string) => {
@@ -270,7 +335,11 @@ export function useChatSystem({
           .limit(200);
 
         if (!cancelled && data) {
-          const fetched = data as ChatMessage[];
+          const rawFetched = data as ChatMessage[];
+          const fetched = await Promise.all(
+            rawFetched.map((m) => decryptMessageRow(m))
+          );
+          if (cancelled) return;
           setMessagesByChannel((prev) => {
             // Keep any in-flight optimistic messages not yet confirmed in DB
             const inFlight = (prev[activeChannelId] ?? []).filter(
@@ -300,7 +369,7 @@ export function useChatSystem({
     return () => {
       cancelled = true;
     };
-  }, [activeChannelId, markChannelRead, supabase]);
+  }, [activeChannelId, decryptMessageRow, e2eeVersion, markChannelRead, supabase]);
 
   // Mark active channel read whenever drawer opens OR user returns to the browser tab
   useEffect(() => {
@@ -415,130 +484,129 @@ export function useChatSystem({
           filter: `workspace_id=eq.${workspaceId}`,
         },
         (payload) => {
-          const msg = payload.new as ChatMessage;
-          if (!msg?.id) return;
+          const rawMsg = payload.new as ChatMessage;
+          if (!rawMsg?.id) return;
 
-          const isFromMe = msg.sender_member_id === currentMember.id;
+          void (async () => {
+            const msg = await decryptMessageRow(rawMsg);
+            const isFromMe = msg.sender_member_id === currentMember.id;
 
-          setMessagesByChannel((prev) => {
-            const existing = prev[msg.channel_id] ?? [];
-            if (existing.some((m) => m.id === msg.id)) return prev;
+            setMessagesByChannel((prev) => {
+              const existing = prev[msg.channel_id] ?? [];
+              if (existing.some((m) => m.id === msg.id)) return prev;
 
-            // If this is our own message arriving via Realtime before insert().select() resolves,
-            // replace the matching optimistic placeholder instead of duplicating
-            if (isFromMe) {
-              const tempIdx = existing.findIndex(
-                (m) =>
-                  m.isOptimistic &&
-                  m.sender_member_id === msg.sender_member_id &&
-                  m.message_type === msg.message_type &&
-                  (msg.message_type === "text"
-                    ? m.content === msg.content
-                    : m.media_name === msg.media_name)
-              );
-              if (tempIdx >= 0) {
-                const replaced = [...existing];
-                replaced[tempIdx] = msg;
-                return {
-                  ...prev,
-                  [msg.channel_id]: replaced,
-                };
+              // If this is our own message arriving via Realtime before insert().select() resolves,
+              // replace the matching optimistic placeholder instead of duplicating
+              if (isFromMe) {
+                const tempIdx = existing.findIndex(
+                  (m) =>
+                    m.isOptimistic &&
+                    m.sender_member_id === msg.sender_member_id &&
+                    m.message_type === msg.message_type &&
+                    (msg.message_type === "text"
+                      ? m.content === msg.content
+                      : m.media_name === msg.media_name)
+                );
+                if (tempIdx >= 0) {
+                  const replaced = [...existing];
+                  replaced[tempIdx] = msg;
+                  return {
+                    ...prev,
+                    [msg.channel_id]: replaced,
+                  };
+                }
               }
-            }
 
-            return {
-              ...prev,
-              [msg.channel_id]: [...existing, msg],
-            };
-          });
-
-          // Immediately refresh left-sidebar latest message preview & ordering
-          setLastMessageByChannel((prev) => ({
-            ...prev,
-            [msg.channel_id]: msg,
-          }));
-
-          // If this message belongs to a newly created channel not yet in local list, reload channels
-          if (!channelsRef.current.some((c) => c.id === msg.channel_id)) {
-            void loadChannelsRef.current();
-          }
-
-          if (!isFromMe) {
-            const isTabHidden =
-              typeof document !== "undefined" && document.hidden;
-            const isActivelyViewingThisChannel =
-              !isTabHidden &&
-              drawerOpenRef.current &&
-              activeChannelRef.current === msg.channel_id;
-
-            const popupEnabled = getNotificationUserEnabled();
-
-            if (isActivelyViewingThisChannel) {
-              void markChannelRead(msg.channel_id);
-            } else {
-              setUnreadCounts((prev) => ({
+              return {
                 ...prev,
-                [msg.channel_id]: (prev[msg.channel_id] ?? 0) + 1,
-              }));
+                [msg.channel_id]: [...existing, msg],
+              };
+            });
+
+            // Immediately refresh left-sidebar latest message preview & ordering
+            setLastMessageByChannel((prev) => ({
+              ...prev,
+              [msg.channel_id]: msg,
+            }));
+
+            // If this message belongs to a newly created channel not yet in local list, reload channels
+            if (!channelsRef.current.some((c) => c.id === msg.channel_id)) {
+              void loadChannelsRef.current();
             }
 
-            // Respect user popup notification toggle (silent when OFF)
-            if (popupEnabled) {
-              // Play gentle synthesized two-tone chime for incoming messages
-              playMessageChime();
+            if (!isFromMe) {
+              const isTabHidden =
+                typeof document !== "undefined" && document.hidden;
+              const isActivelyViewingThisChannel =
+                !isTabHidden &&
+                drawerOpenRef.current &&
+                activeChannelRef.current === msg.channel_id;
 
-              const sender = memberMapRef.current.get(msg.sender_member_id);
-              const senderName = formatMemberDisplayName(sender, "同事");
-              const senderAvatar =
-                peersRef.current?.[msg.sender_member_id]?.avatarUrl ||
-                sender?.profiles?.avatar_url ||
-                null;
-              const ch = channelsRef.current.find(
-                (c) => c.id === msg.channel_id
-              );
-              const channelTitle = ch
-                ? getChannelTitleFrom(
-                    ch,
-                    channelMembersRef.current,
-                    memberMapRef.current
-                  )
-                : "新訊息";
-              const preview = formatMessagePreview(msg);
+              const popupEnabled = getNotificationUserEnabled();
 
-              // Always show bottom-right interactive floating Popup Card when not actively viewing this channel
-              // (regardless of whether the browser tab is focused or hidden)
-              if (!isActivelyViewingThisChannel) {
-                pushToast({
-                  id: msg.id,
-                  channelId: msg.channel_id,
-                  channelTitle,
-                  senderName,
-                  senderColor: sender?.profiles?.avatar_color || "#6366f1",
-                  senderAvatarUrl: senderAvatar,
-                  preview,
-                  kind: "message",
-                  createdAt: Date.now(),
-                });
+              if (isActivelyViewingThisChannel) {
+                void markChannelRead(msg.channel_id);
+              } else {
+                setUnreadCounts((prev) => ({
+                  ...prev,
+                  [msg.channel_id]: (prev[msg.channel_id] ?? 0) + 1,
+                }));
               }
 
-              // Also trigger native browser desktop notification if tab is in background & permission granted
-              if (isTabHidden) {
-                const desktopTitle =
-                  ch?.type === "group"
-                    ? `${channelTitle}（${senderName}）`
-                    : senderName;
-                sendDesktopMessageNotification({
-                  title: desktopTitle,
-                  body: preview,
-                  icon: senderAvatar,
-                  tag: msg.channel_id,
-                  onClick: () => {
-                    onOpenChannelRef.current?.(msg.channel_id);
-                  },
-                });
+              // Respect user popup notification toggle (silent when OFF)
+              if (popupEnabled) {
+                playMessageChime();
+
+                const sender = memberMapRef.current.get(msg.sender_member_id);
+                const senderName = formatMemberDisplayName(sender, "同事");
+                const senderAvatar =
+                  peersRef.current?.[msg.sender_member_id]?.avatarUrl ||
+                  sender?.profiles?.avatar_url ||
+                  null;
+                const ch = channelsRef.current.find(
+                  (c) => c.id === msg.channel_id
+                );
+                const channelTitle = ch
+                  ? getChannelTitleFrom(
+                      ch,
+                      channelMembersRef.current,
+                      memberMapRef.current
+                    )
+                  : "新訊息";
+                const preview = formatMessagePreview(msg);
+
+                if (!isActivelyViewingThisChannel) {
+                  pushToast({
+                    id: msg.id,
+                    channelId: msg.channel_id,
+                    channelTitle,
+                    senderName,
+                    senderColor: sender?.profiles?.avatar_color || "#6366f1",
+                    senderAvatarUrl: senderAvatar,
+                    preview,
+                    kind: "message",
+                    createdAt: Date.now(),
+                  });
+                }
+
+                if (isTabHidden) {
+                  const desktopTitle =
+                    ch?.type === "group"
+                      ? `${channelTitle}（${senderName}）`
+                      : senderName;
+                  sendDesktopMessageNotification({
+                    title: desktopTitle,
+                    body: preview,
+                    icon: senderAvatar,
+                    tag: msg.channel_id,
+                    onClick: () => {
+                      onOpenChannelRef.current?.(msg.channel_id);
+                    },
+                  });
+                }
               }
             }
-          }
+          })();
         }
       )
       .on(
@@ -560,6 +628,7 @@ export function useChatSystem({
     };
   }, [
     currentMember.id,
+    decryptMessageRow,
     getChannelTitleFrom,
     markChannelRead,
     pushToast,
@@ -593,6 +662,14 @@ export function useChatSystem({
       addOptimisticMessage(optimistic);
 
       try {
+        // Client-Side E2EE: encrypt plaintext into `enc:v1:<iv>:<ciphertext>` BEFORE writing to Supabase
+        const key =
+          e2eeKeyRef.current ?? (await loadWorkspaceE2EEKey(workspaceId));
+        if (key && !e2eeKeyRef.current) {
+          e2eeKeyRef.current = key;
+        }
+        const payloadContent = key ? await encryptText(trimmed, key) : trimmed;
+
         const { data, error } = await supabase
           .from("messages")
           .insert({
@@ -600,13 +677,17 @@ export function useChatSystem({
             channel_id: channelId,
             sender_member_id: currentMember.id,
             message_type: "text",
-            content: trimmed,
+            content: payloadContent,
           })
           .select("*")
           .single();
 
         if (error) throw error;
-        commitOptimisticMessage(tempId, data as ChatMessage);
+        const confirmed: ChatMessage = {
+          ...(data as ChatMessage),
+          content: trimmed,
+        };
+        commitOptimisticMessage(tempId, confirmed);
         void markChannelRead(channelId);
       } catch (err) {
         rollbackOptimisticMessage(channelId, tempId);
@@ -852,6 +933,8 @@ export function useChatSystem({
     toasts,
     loadingChannels,
     loadingMessages,
+    e2eeReady,
+    reloadChannels: loadChannelsAndUnread,
     getChannelTitle: (ch: ChatChannel) =>
       getChannelTitleFrom(ch, channelMembers, memberMap),
     getDirectPeerMember: (ch: ChatChannel) =>
