@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { performSafeLogout } from "@/lib/auth-client";
 import { ensureUserProfile } from "@/lib/profile-sync";
 import { formatRoleLabel, formatSupabaseError } from "@/lib/format";
+import { EVEN_EMPLOYEE_DESK_OPTIONS } from "@/lib/office-layout";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import type { Profile, Workspace, WorkspaceMember } from "@/types/database";
 import {
@@ -77,10 +78,10 @@ export function WorkspaceHubClient({
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
 
-  // Create form
+  // Create form (even employee desks + 1 front manager desk)
   const [companyName, setCompanyName] = useState("");
   const [initialDeptName, setInitialDeptName] = useState("綜合部");
-  const [initialDeskCount, setInitialDeskCount] = useState<number>(6);
+  const [initialEmployeeDesks, setInitialEmployeeDesks] = useState<number>(6);
   const [customJoinPassword, setCustomJoinPassword] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -235,22 +236,23 @@ export function WorkspaceHubClient({
       }
       await ensureUserProfile(supabase, authUser).catch(() => {});
 
-      const cleanDeskCount = Math.max(
-        1,
-        Math.min(50, Math.floor(initialDeskCount || 6))
+      const cleanEmpDesks = Math.max(
+        2,
+        Math.min(28, Math.ceil(Math.max(2, initialEmployeeDesks) / 2) * 2)
       );
+      const cleanTotalDesks = cleanEmpDesks + 1; // +1 Manager Desk
       const deptConfig = [
         {
           id: "dept-1",
           name: initialDeptName.trim() || "綜合部",
-          desk_count: cleanDeskCount,
+          desk_count: cleanTotalDesks,
         },
       ];
 
       const { data, error: rpcErr } = await supabase.rpc("create_workspace", {
         p_name: trimmedName,
         p_join_password: customJoinPassword.trim() || null,
-        p_max_capacity: cleanDeskCount,
+        p_max_capacity: cleanTotalDesks,
         p_departments_config: deptConfig,
       });
       if (rpcErr) throw rpcErr;
@@ -387,7 +389,7 @@ export function WorkspaceHubClient({
               className="inline-flex items-center gap-1.5 rounded-2xl border border-indigo-400/40 bg-indigo-500/15 px-4 py-2.5 text-xs font-bold text-indigo-200 transition hover:bg-indigo-500/25"
             >
               <LogIn className="h-4 w-4" />
-              ＋ 加入其他辦公室
+              加入其他辦公室
             </button>
 
             <button
@@ -400,7 +402,7 @@ export function WorkspaceHubClient({
               className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg transition hover:bg-indigo-500"
             >
               <PlusCircle className="h-4 w-4" />
-              ＋ 建立新辦公室
+              建立新辦公室
             </button>
           </div>
         </section>
@@ -820,8 +822,8 @@ export function WorkspaceHubClient({
                   />
                 </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div className="col-span-2">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
                     <label className="mb-1.5 block text-xs font-medium text-slate-300">
                       初始部門名稱
                     </label>
@@ -838,22 +840,24 @@ export function WorkspaceHubClient({
                   <div>
                     <label className="mb-1.5 flex items-center gap-1 text-xs font-medium text-slate-300">
                       <Users className="h-3.5 w-3.5 text-cyan-400" />
-                      初始桌數
+                      員工桌數（＋1 主管桌）
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={50}
+                    <select
                       disabled={creating}
-                      value={initialDeskCount}
-                      onChange={(e) => {
-                        const v = Number.parseInt(e.target.value, 10);
-                        setInitialDeskCount(
-                          Number.isNaN(v) ? 6 : Math.max(1, Math.min(50, v))
-                        );
-                      }}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-center font-mono text-sm font-bold text-cyan-300 focus:border-indigo-500 focus:outline-none"
-                    />
+                      value={initialEmployeeDesks}
+                      onChange={(e) =>
+                        setInitialEmployeeDesks(
+                          Number.parseInt(e.target.value, 10) || 6
+                        )
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 font-mono text-sm font-bold text-cyan-300 focus:border-indigo-500 focus:outline-none"
+                    >
+                      {EVEN_EMPLOYEE_DESK_OPTIONS.map((n) => (
+                        <option key={n} value={n}>
+                          {n} 員工桌 + 1 主管桌（共 {n + 1} 席）
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 

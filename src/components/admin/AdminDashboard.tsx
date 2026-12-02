@@ -5,16 +5,18 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import {
   buildDepartmentSeatRanges,
+  EVEN_EMPLOYEE_DESK_OPTIONS,
+  getEmployeeDeskCount,
+  normalizeDepartmentDeskCount,
   normalizeDepartmentsConfig,
+  normalizeEvenEmployeeCount,
 } from "@/lib/office-layout";
 import {
   BANNER_BG_STYLE_OPTIONS,
   BANNER_COLOR_SWATCHES,
   BANNER_FONT_OPTIONS,
-  DESK_THEME_OPTIONS,
-  FLOOR_STYLE_OPTIONS,
   normalizeBannerStyle,
-  WALL_COLOR_OPTIONS,
+  normalizeRoomThemes,
 } from "@/lib/office-theme";
 import {
   formatDateTime,
@@ -24,17 +26,16 @@ import {
 } from "@/lib/format";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import { getDescendantIds, OrgChartTree } from "./OrgChartTree";
+import { RoomThemesEditor } from "./RoomThemesEditor";
 import type {
   BannerBgStyle,
   BannerFontStyle,
   BannerStyle,
   DepartmentConfig,
-  DeskTheme,
-  FloorStyle,
   LeftScreenType,
   MemberRole,
+  RoomThemes,
   SeatId,
-  WallColor,
   Workspace,
   WorkspaceMember,
 } from "@/types/database";
@@ -174,14 +175,8 @@ export function AdminDashboard({
   );
   const [uploadingLeftScreen, setUploadingLeftScreen] = useState(false);
 
-  const [floorStyle, setFloorStyle] = useState<FloorStyle>(
-    workspace.floor_style ?? "light_tile"
-  );
-  const [wallColor, setWallColor] = useState<WallColor>(
-    workspace.wall_color ?? "pure_white"
-  );
-  const [deskTheme, setDeskTheme] = useState<DeskTheme>(
-    workspace.desk_theme ?? "natural_oak"
+  const [roomThemes, setRoomThemes] = useState<RoomThemes>(() =>
+    normalizeRoomThemes(workspace.room_themes)
   );
   const [welcomeBanner, setWelcomeBanner] = useState<string>(
     workspace.welcome_banner ?? ""
@@ -264,9 +259,12 @@ export function AdminDashboard({
           if (nextWs?.departments_config) {
             const norm = normalizeDepartmentsConfig(
               nextWs.departments_config,
-              nextWs.max_capacity ?? nextWs.max_seats ?? 6
+              nextWs.max_capacity ?? nextWs.max_seats ?? 7
             );
             setSavedDepts(norm);
+          }
+          if (nextWs?.room_themes) {
+            setRoomThemes(normalizeRoomThemes(nextWs.room_themes));
           }
         }
       )
@@ -431,7 +429,7 @@ export function AdminDashboard({
         next.push({
           id: `dept-${Date.now()}-${i + 1}`,
           name: preset,
-          desk_count: 4,
+          desk_count: 5, // Default: 4 even employee desks + 1 manager desk
         });
       }
       return next;
@@ -440,10 +438,12 @@ export function AdminDashboard({
 
   async function handleSaveDepartmentsConfig() {
     if (deptDrafts.length === 0) return;
-    const totalDesks = deptDrafts.reduce(
-      (sum, d) => sum + Math.max(1, Math.min(50, d.desk_count)),
-      0
-    );
+    const cleanDepts: DepartmentConfig[] = deptDrafts.map((d, idx) => ({
+      id: d.id || `dept-${idx + 1}`,
+      name: d.name.trim() || `部門 ${idx + 1}`,
+      desk_count: normalizeDepartmentDeskCount(d.desk_count),
+    }));
+    const totalDesks = cleanDepts.reduce((sum, d) => sum + d.desk_count, 0);
     if (totalDesks > 100) {
       flashBanner("error", "所有部門辦公桌總數不可超過 100 席，請調降桌數後重試。");
       return;
@@ -451,11 +451,6 @@ export function AdminDashboard({
 
     setSavingDepts(true);
     try {
-      const cleanDepts: DepartmentConfig[] = deptDrafts.map((d, idx) => ({
-        id: d.id || `dept-${idx + 1}`,
-        name: d.name.trim() || `部門 ${idx + 1}`,
-        desk_count: Math.max(1, Math.min(50, Math.floor(d.desk_count || 1))),
-      }));
 
       // Build rename mapping (oldName -> newName) matched by stable department id
       const renamedMap: Record<string, string> = {};
@@ -637,26 +632,26 @@ export function AdminDashboard({
     e.preventDefault();
     setSavingDecor(true);
     try {
+      const normalizedThemes = normalizeRoomThemes(roomThemes);
       const { error } = await supabase
         .from("workspaces")
         .update({
-          floor_style: floorStyle,
-          wall_color: wallColor,
-          desk_theme: deskTheme,
+          room_themes: normalizedThemes,
           welcome_banner: welcomeBanner.trim(),
         })
         .eq("id", workspace.id);
       if (error) throw error;
+      setRoomThemes(normalizedThemes);
       flashBanner(
         "success",
-        "空間裝潢（地板材質、牆面色調、桌風與迎賓標語）已儲存並即時同步至全體 3D 辦公室！"
+        "三區獨立空間配色（辦公室大廳／老闆辦公室／會議室）與迎賓標語已儲存並即時同步至全體 3D 空間！"
       );
     } catch (err) {
       flashBanner(
         "error",
         formatSupabaseError(
           err,
-          "儲存空間裝潢失敗，請確認已執行 supabase/update_office_v4.sql"
+          "儲存三區空間配色失敗，請確認已執行 supabase/update_office_v6.sql"
         )
       );
     } finally {
@@ -965,113 +960,26 @@ export function AdminDashboard({
         ) : activeTab === "wall" ? (
           /* TAB 3: Office Decor Customization + Wall Poster & Whiteboard Management */
           <div className="space-y-6">
-            {/* 3D Office Decor & Theme Studio */}
+            {/* 3D Office Three-Zone Independent Color Palette Studio */}
             <section className="rounded-3xl border border-amber-500/30 bg-slate-900/70 p-6">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="flex items-center gap-2 text-lg font-bold text-white">
                     <Palette className="h-5 w-5 text-amber-400" />
-                    3D 空間裝潢客製化（全員 Realtime 即時同步）
+                    三區獨立 3D 空間配色調色盤（全員 Realtime 即時同步）
                   </h2>
                   <p className="mt-1 text-xs text-slate-400">
-                    自訂地板材質、牆面色調、辦公桌風格與大廳迎賓標語，儲存後立即同步套用至全公司成員的 3D 辦公室、會議室與老闆辦公室。
+                    分別為「辦公室大廳」、「老闆辦公室」、「會議室」獨立設定地板、牆壁與桌子顏色（含 4 款精選色票＋自訂任意色碼），儲存後立即同步套用至各 3D 空間。
                   </p>
                 </div>
               </div>
 
               <form onSubmit={handleSaveDecor} className="space-y-5">
-                <div className="grid gap-5 lg:grid-cols-3">
-                  {/* Floor Style */}
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold text-slate-200">
-                      地板材質 (floor_style)
-                    </div>
-                    <div className="space-y-2">
-                      {FLOOR_STYLE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setFloorStyle(opt.id)}
-                          className={`flex w-full items-center gap-3 rounded-2xl border p-2.5 text-left transition ${
-                            floorStyle === opt.id
-                              ? "border-amber-400 bg-amber-500/15 text-white"
-                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
-                          }`}
-                        >
-                          <span
-                            className="h-9 w-12 shrink-0 rounded-xl border border-white/15"
-                            style={{ background: opt.swatch }}
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold">{opt.label}</div>
-                            <div className="truncate text-[10px] text-slate-400">
-                              {opt.desc}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Wall Color */}
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold text-slate-200">
-                      牆面色調 (wall_color)
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {WALL_COLOR_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setWallColor(opt.id)}
-                          className={`flex flex-col items-center gap-1.5 rounded-2xl border p-3 text-center transition ${
-                            wallColor === opt.id
-                              ? "border-amber-400 bg-amber-500/15 text-white"
-                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
-                          }`}
-                        >
-                          <span
-                            className="h-8 w-8 rounded-full border border-slate-500/40 shadow"
-                            style={{ backgroundColor: opt.mainHex }}
-                          />
-                          <div className="text-xs font-bold">{opt.label}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Desk Theme */}
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold text-slate-200">
-                      辦公桌風格 (desk_theme)
-                    </div>
-                    <div className="space-y-2">
-                      {DESK_THEME_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setDeskTheme(opt.id)}
-                          className={`flex w-full items-center gap-3 rounded-2xl border p-2.5 text-left transition ${
-                            deskTheme === opt.id
-                              ? "border-amber-400 bg-amber-500/15 text-white"
-                              : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
-                          }`}
-                        >
-                          <span
-                            className="h-9 w-12 shrink-0 rounded-xl border border-white/15"
-                            style={{ backgroundColor: opt.occupiedHex }}
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold">{opt.label}</div>
-                            <div className="truncate text-[10px] text-slate-400">
-                              {opt.desc}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                <RoomThemesEditor
+                  value={roomThemes}
+                  onChange={setRoomThemes}
+                  disabled={savingDecor}
+                />
 
                 {/* Lobby Welcome Banner + Save */}
                 <div className="flex flex-wrap items-end gap-3 pt-1">
@@ -1098,7 +1006,7 @@ export function AdminDashboard({
                     ) : (
                       <Save className="h-4 w-4" />
                     )}
-                    <span>儲存並即時同步裝潢</span>
+                    <span>儲存三區配色並即時同步</span>
                   </button>
                 </div>
               </form>
@@ -1673,8 +1581,7 @@ export function AdminDashboard({
                     {draftSeatPreview.totalCapacity} 席）
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                    3D 主大廳將依下方設定為每個部門獨立生成一排辦公區（最前方 1
-                    張 2 倍寬主管大桌 + 後方面對面併桌員工桌），即使無人入座也會完整顯示實體空桌；
+                    每個部門固定由「<strong className="text-cyan-300">偶數員工辦公桌（左右對稱面對面併桌）＋ 1 張前排部門主管大桌</strong>」組成，確保 3D 排桌整齊不落單；
                     <strong className="text-amber-300">
                       老闆獨立辦公室另計，不佔用部門桌數
                     </strong>
@@ -1737,6 +1644,17 @@ export function AdminDashboard({
                   const lastSeat =
                     previewRange?.seatIds[previewRange.seatIds.length - 1] ??
                     firstSeat;
+                  const empCount = getEmployeeDeskCount(dept.desk_count);
+
+                  const setEmployeeCount = (nextEmp: number) => {
+                    const evenEmp = normalizeEvenEmployeeCount(nextEmp);
+                    setDeptDrafts((prev) =>
+                      prev.map((d, i) =>
+                        i === idx ? { ...d, desk_count: evenEmp + 1 } : d
+                      )
+                    );
+                  };
+
                   return (
                     <div
                       key={dept.id}
@@ -1767,60 +1685,88 @@ export function AdminDashboard({
                         )}
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="col-span-2">
-                          <label className="mb-1 block text-[10px] text-slate-400">
-                            部門名稱
-                          </label>
-                          <input
-                            type="text"
-                            maxLength={24}
-                            list="vo-department-presets"
-                            value={dept.name}
-                            onChange={(e) => {
-                              const nextName = e.target.value;
-                              setDeptDrafts((prev) =>
-                                prev.map((d, i) =>
-                                  i === idx ? { ...d, name: nextName } : d
-                                )
-                              );
-                            }}
-                            placeholder="例如：研發部"
-                            className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-white placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
-                          />
+                      <div>
+                        <label className="mb-1 block text-[10px] text-slate-400">
+                          部門名稱（將同步噴漆於 3D 走道地面與主管桌前牌）
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={24}
+                          list="vo-department-presets"
+                          value={dept.name}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            setDeptDrafts((prev) =>
+                              prev.map((d, i) =>
+                                i === idx ? { ...d, name: nextName } : d
+                              )
+                            );
+                          }}
+                          placeholder="例如：研發部"
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-white placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
+                        />
+                      </div>
+
+                      {/* Even Employee Desk Count Selector (+ 1 Manager Desk) */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-semibold text-slate-300">
+                            員工辦公桌數（強制偶數）
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={savingDepts || empCount <= 2}
+                              onClick={() => setEmployeeCount(empCount - 2)}
+                              className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-200 hover:border-cyan-400 disabled:opacity-35"
+                            >
+                              -2
+                            </button>
+                            <span className="min-w-[44px] text-center font-mono text-xs font-bold text-cyan-300">
+                              {empCount} 席
+                            </span>
+                            <button
+                              type="button"
+                              disabled={savingDepts || empCount >= 28}
+                              onClick={() => setEmployeeCount(empCount + 2)}
+                              className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-200 hover:border-cyan-400 disabled:opacity-35"
+                            >
+                              +2
+                            </button>
+                          </div>
                         </div>
-                        <div>
-                          <label className="mb-1 block text-[10px] text-slate-400">
-                            辦公桌數
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={dept.desk_count}
-                            onChange={(e) => {
-                              const val = Number.parseInt(e.target.value, 10);
-                              setDeptDrafts((prev) =>
-                                prev.map((d, i) =>
-                                  i === idx
-                                    ? {
-                                        ...d,
-                                        desk_count: Number.isNaN(val)
-                                          ? 1
-                                          : Math.max(1, Math.min(50, val)),
-                                      }
-                                    : d
-                                )
-                              );
-                            }}
-                            className="w-full rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-center font-mono text-xs font-bold text-cyan-300 focus:border-cyan-500 focus:outline-none"
-                          />
+
+                        <div className="grid grid-cols-6 gap-1">
+                          {EVEN_EMPLOYEE_DESK_OPTIONS.map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              disabled={savingDepts}
+                              onClick={() => setEmployeeCount(n)}
+                              className={`rounded-lg border py-1 font-mono text-[11px] font-bold transition ${
+                                empCount === n
+                                  ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
+                                  : "border-slate-800 bg-slate-900/80 text-slate-400 hover:border-slate-600 hover:text-white"
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
                         </div>
                       </div>
 
-                      <div className="text-[10px] text-slate-500">
-                        含前排主管大桌 1 席（{firstSeat}）＋ 面對面員工桌{" "}
-                        {Math.max(0, dept.desk_count - 1)} 席
+                      <div className="rounded-xl border border-slate-800/80 bg-slate-900/70 px-2.5 py-1.5 text-[10px] text-slate-300">
+                        <span className="font-semibold text-cyan-300">
+                          {empCount} 張員工桌
+                        </span>{" "}
+                        ＋{" "}
+                        <span className="font-semibold text-indigo-300">
+                          1 張主管大桌（{firstSeat}）
+                        </span>{" "}
+                        ＝ 共{" "}
+                        <span className="font-mono font-bold text-white">
+                          {empCount + 1} 席
+                        </span>
                       </div>
                     </div>
                   );

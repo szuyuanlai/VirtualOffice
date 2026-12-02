@@ -4,12 +4,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, ThreeEvent, useFrame } from "@react-three/fiber";
 import { Html, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
-import { getDeskPalette, getWallPalette } from "@/lib/office-theme";
+import {
+  DEFAULT_ROOM_THEMES,
+  deriveDeskPaletteFromHex,
+  deriveWallPaletteFromHex,
+} from "@/lib/office-theme";
 import { AvatarMesh3D } from "./AvatarMesh3D";
 import { CustomFloorMesh, StudioEnvironment } from "./StudioEnvironment";
 import type {
   DeskTheme,
   FloorStyle,
+  RoomColorSet,
   WallColor,
   WorkspaceMember,
 } from "@/types/database";
@@ -18,6 +23,7 @@ export interface OwnerOfficeScene3DProps {
   workspaceName: string;
   posterUrl?: string | null;
   welcomeBanner?: string;
+  roomTheme?: RoomColorSet;
   floorStyle?: FloorStyle;
   wallColor?: WallColor;
   deskTheme?: DeskTheme;
@@ -322,9 +328,8 @@ function OwnerOfficeWorld({
   workspaceName,
   posterUrl,
   welcomeBanner,
+  roomTheme,
   floorStyle = "warm_wood",
-  wallColor = "warm_cream",
-  deskTheme = "dark_walnut",
   currentMember,
   myOutfitColor,
   statusNote,
@@ -334,8 +339,15 @@ function OwnerOfficeWorld({
   onOpenCustomization,
   onExitOwnerOffice,
 }: OwnerOfficeScene3DProps) {
-  const wallPalette = useMemo(() => getWallPalette(wallColor), [wallColor]);
-  const deskPalette = useMemo(() => getDeskPalette(deskTheme), [deskTheme]);
+  const resolvedTheme = roomTheme ?? DEFAULT_ROOM_THEMES.boss;
+  const wallPalette = useMemo(
+    () => deriveWallPaletteFromHex(resolvedTheme.wall),
+    [resolvedTheme.wall]
+  );
+  const deskPalette = useMemo(
+    () => deriveDeskPaletteFromHex(resolvedTheme.desk),
+    [resolvedTheme.desk]
+  );
   const [deskHovered, setDeskHovered] = useState(false);
 
   const [avatarPos, setAvatarPos] = useState<[number, number]>([0.4, -2.5]);
@@ -465,6 +477,7 @@ function OwnerOfficeWorld({
 
       {/* Suite Floor with Customizable Bright PBR Material */}
       <CustomFloorMesh
+        floorColor={resolvedTheme.floor}
         floorStyle={floorStyle}
         width={SUITE_W}
         depth={SUITE_D}
@@ -555,8 +568,9 @@ function OwnerOfficeWorld({
         <mesh position={[0, 0.78, 0]} castShadow receiveShadow>
           <boxGeometry args={[3.6, 0.1, 1.4]} />
           <meshStandardMaterial
-            color={deskHovered ? "#b45309" : deskPalette.ownerHex}
-            roughness={0.4}
+            color={deskHovered ? "#b45309" : deskPalette.baseHex}
+            roughness={0.42}
+            metalness={0.04}
           />
         </mesh>
         <mesh position={[0, 0.4, 0.62]} castShadow>

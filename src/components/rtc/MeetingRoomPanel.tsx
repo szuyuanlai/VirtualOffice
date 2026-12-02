@@ -105,24 +105,35 @@ export function MeetingRoomPanel({
           </span>
         </div>
 
-        {/* Attendees badges */}
+        {/* Attendees badges with live mic open/muted status */}
         <div className="mt-3 flex flex-wrap gap-1.5">
-          {meetingRoomPeers.map((peer) => (
-            <span
-              key={peer.memberId}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2 py-1 text-[11px] text-slate-200"
-            >
+          {meetingRoomPeers.map((peer) => {
+            const micOpen = Boolean(peer.inMeetingAudio && !peer.meetingMuted);
+            return (
               <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  peer.inMeetingAudio ? "bg-emerald-400" : "bg-slate-500"
-                }`}
-              />
-              <span>{peer.displayName}</span>
-              {peer.isSharingScreen && (
-                <span className="text-[10px] text-cyan-300">(投影中)</span>
-              )}
-            </span>
-          ))}
+                key={peer.memberId}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2 py-1 text-[11px] text-slate-200"
+              >
+                <span
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full border text-white ${
+                    micOpen
+                      ? "border-emerald-400/50 bg-emerald-500/35"
+                      : "border-red-400/50 bg-red-500/35"
+                  }`}
+                >
+                  {micOpen ? (
+                    <Mic className="h-2.5 w-2.5" />
+                  ) : (
+                    <MicOff className="h-2.5 w-2.5" />
+                  )}
+                </span>
+                <span>{peer.displayName}</span>
+                {peer.isSharingScreen && (
+                  <span className="text-[10px] text-cyan-300">(投影中)</span>
+                )}
+              </span>
+            );
+          })}
         </div>
 
         {/* Multi-user Voice Controls */}

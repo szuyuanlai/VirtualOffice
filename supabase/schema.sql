@@ -67,11 +67,12 @@ CREATE TABLE IF NOT EXISTS public.workspaces (
   wall_color TEXT NOT NULL DEFAULT 'pure_white' CHECK (wall_color IN ('pure_white', 'warm_cream', 'matte_gray', 'morandi_blue')),
   desk_theme TEXT NOT NULL DEFAULT 'natural_oak' CHECK (desk_theme IN ('minimal_white', 'natural_oak', 'dark_walnut')),
   welcome_banner TEXT NOT NULL DEFAULT '',
-  departments_config JSONB NOT NULL DEFAULT '[{"id": "dept-1", "name": "綜合部", "desk_count": 6}]'::jsonb,
+  departments_config JSONB NOT NULL DEFAULT '[{"id": "dept-1", "name": "綜合部", "desk_count": 7}]'::jsonb,
   banner_text TEXT NOT NULL DEFAULT '',
   banner_style JSONB NOT NULL DEFAULT '{"font": "sans", "color": "#ffffff", "bgStyle": "dark_gold"}'::jsonb,
   left_screen_url TEXT,
   left_screen_type TEXT CHECK (left_screen_type IS NULL OR left_screen_type IN ('image', 'video')),
+  room_themes JSONB NOT NULL DEFAULT '{"lobby":{"floor":"#f1f5f9","wall":"#ffffff","desk":"#ffffff"},"boss":{"floor":"#e2e8f0","wall":"#f8fafc","desk":"#5c4033"},"meeting":{"floor":"#eef2f6","wall":"#ffffff","desk":"#f8fafc"}}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

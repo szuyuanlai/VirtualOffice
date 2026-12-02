@@ -4,22 +4,22 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { formatSupabaseError } from "@/lib/format";
+import { normalizeRoomThemes } from "@/lib/office-theme";
 import {
-  DESK_THEME_OPTIONS,
-  FLOOR_STYLE_OPTIONS,
-  WALL_COLOR_OPTIONS,
-} from "@/lib/office-theme";
-import { normalizeDepartmentsConfig } from "@/lib/office-layout";
+  EVEN_EMPLOYEE_DESK_OPTIONS,
+  getEmployeeDeskCount,
+  normalizeDepartmentDeskCount,
+  normalizeDepartmentsConfig,
+  normalizeEvenEmployeeCount,
+} from "@/lib/office-layout";
+import { RoomThemesEditor } from "@/components/admin/RoomThemesEditor";
 import type {
   DepartmentConfig,
-  DeskTheme,
-  FloorStyle,
-  WallColor,
+  RoomThemes,
   Workspace,
 } from "@/types/database";
 import {
   AlertCircle,
-  Check,
   Crown,
   ExternalLink,
   Image as ImageIcon,
@@ -56,15 +56,9 @@ export function OwnerCustomizationModal({
   const supabase = useMemo(() => createClient(), []);
   const [tab, setTab] = useState<"decor" | "wall" | "scale">("decor");
 
-  // Decor customization states
-  const [floorStyle, setFloorStyle] = useState<FloorStyle>(
-    workspace.floor_style ?? "light_tile"
-  );
-  const [wallColor, setWallColor] = useState<WallColor>(
-    workspace.wall_color ?? "pure_white"
-  );
-  const [deskTheme, setDeskTheme] = useState<DeskTheme>(
-    workspace.desk_theme ?? "natural_oak"
+  // Three-Zone Independent Room Color Customization states (v6)
+  const [roomThemes, setRoomThemes] = useState<RoomThemes>(() =>
+    normalizeRoomThemes(workspace.room_themes)
   );
   const [welcomeBanner, setWelcomeBanner] = useState<string>(
     workspace.welcome_banner ?? ""
@@ -121,10 +115,9 @@ export function OwnerCustomizationModal({
     setSavingDecor(true);
     setNotice(null);
     try {
+      const normalizedThemes = normalizeRoomThemes(roomThemes);
       const payload = {
-        floor_style: floorStyle,
-        wall_color: wallColor,
-        desk_theme: deskTheme,
+        room_themes: normalizedThemes,
         welcome_banner: welcomeBanner.trim(),
         banner_text: bannerText.trim() || workspace.name,
       };
@@ -133,17 +126,18 @@ export function OwnerCustomizationModal({
         .update(payload)
         .eq("id", workspace.id);
       if (error) throw error;
+      setRoomThemes(normalizedThemes);
       onWorkspaceUpdated(payload);
       flash(
         "success",
-        "空間裝潢與迎賓標語已儲存，並即時同步套用至全體在線成員的 3D 辦公室！"
+        "三區獨立空間配色與招牌標語已儲存，並即時同步套用至全體在線成員的 3D 空間！"
       );
     } catch (err) {
       flash(
         "error",
         formatSupabaseError(
           err,
-          "儲存裝潢設定失敗，請確認已執行 supabase/update_office_v4.sql"
+          "儲存三區配色設定失敗，請確認已執行 supabase/update_office_v6.sql"
         )
       );
     } finally {
@@ -239,7 +233,7 @@ export function OwnerCustomizationModal({
       {
         id: `dept-${Date.now()}-${nextIdx}`,
         name: `新部門 ${nextIdx}`,
-        desk_count: 4,
+        desk_count: 5, // 4 even employee desks + 1 manager desk
       },
     ]);
   }
@@ -254,7 +248,7 @@ export function OwnerCustomizationModal({
     const sanitized: DepartmentConfig[] = departmentsDraft.map((d, idx) => ({
       id: d.id || `dept-${idx + 1}`,
       name: d.name.trim() || `部門 ${idx + 1}`,
-      desk_count: Math.max(1, Math.min(30, Math.floor(d.desk_count || 1))),
+      desk_count: normalizeDepartmentDeskCount(d.desk_count),
     }));
 
     // Track renamed departments so seated employees keep their department affiliation
@@ -400,138 +394,18 @@ export function OwnerCustomizationModal({
 
           {tab === "decor" && (
             <form onSubmit={handleSaveDecor} className="space-y-6">
-              {/* Floor Style */}
-              <div>
-                <label className="mb-2 block text-xs font-bold text-white">
-                  1. 地板材質（floor_style）
-                </label>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {FLOOR_STYLE_OPTIONS.map((opt) => {
-                    const active = floorStyle === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setFloorStyle(opt.id)}
-                        className={`flex flex-col overflow-hidden rounded-2xl border text-left transition ${
-                          active
-                            ? "border-amber-400 bg-amber-500/10 ring-2 ring-amber-400/40"
-                            : "border-slate-700 bg-slate-950/70 hover:border-slate-500"
-                        }`}
-                      >
-                        <div
-                          className="relative h-14 w-full"
-                          style={{ background: opt.swatch }}
-                        >
-                          {active && (
-                            <span className="absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-slate-950 shadow">
-                              <Check className="h-3.5 w-3.5" />
-                            </span>
-                          )}
-                        </div>
-                        <div className="p-3">
-                          <div className="text-xs font-bold text-white">
-                            {opt.label}
-                          </div>
-                          <div className="mt-0.5 text-[10px] text-slate-400">
-                            {opt.desc}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Wall Color */}
-              <div>
-                <label className="mb-2 block text-xs font-bold text-white">
-                  2. 牆面色調（wall_color）
-                </label>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {WALL_COLOR_OPTIONS.map((opt) => {
-                    const active = wallColor === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setWallColor(opt.id)}
-                        className={`flex flex-col items-center gap-2 rounded-2xl border p-3 text-center transition ${
-                          active
-                            ? "border-amber-400 bg-amber-500/10 ring-2 ring-amber-400/40"
-                            : "border-slate-700 bg-slate-950/70 hover:border-slate-500"
-                        }`}
-                      >
-                        <span
-                          className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-500/40 shadow-inner"
-                          style={{ backgroundColor: opt.mainHex }}
-                        >
-                          {active && (
-                            <Check className="h-4 w-4 text-slate-900" />
-                          )}
-                        </span>
-                        <div>
-                          <div className="text-xs font-bold text-white">
-                            {opt.label}
-                          </div>
-                          <div className="mt-0.5 text-[10px] text-slate-400">
-                            {opt.desc}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Desk Theme */}
-              <div>
-                <label className="mb-2 block text-xs font-bold text-white">
-                  3. 辦公桌風格（desk_theme）
-                </label>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {DESK_THEME_OPTIONS.map((opt) => {
-                    const active = deskTheme === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setDeskTheme(opt.id)}
-                        className={`flex items-center gap-3 rounded-2xl border p-3.5 text-left transition ${
-                          active
-                            ? "border-amber-400 bg-amber-500/10 ring-2 ring-amber-400/40"
-                            : "border-slate-700 bg-slate-950/70 hover:border-slate-500"
-                        }`}
-                      >
-                        <div className="flex flex-col gap-1">
-                          <span
-                            className="h-6 w-10 rounded-md border border-white/20 shadow"
-                            style={{ backgroundColor: opt.occupiedHex }}
-                          />
-                          <span
-                            className="h-2.5 w-10 rounded-sm"
-                            style={{ backgroundColor: opt.legHex }}
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-white">
-                            {opt.label}
-                          </div>
-                          <div className="mt-0.5 text-[10px] text-slate-400">
-                            {opt.desc}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              {/* Three-Zone Independent Palette Editor (Lobby / Boss Office / Meeting Room) */}
+              <RoomThemesEditor
+                value={roomThemes}
+                onChange={setRoomThemes}
+                disabled={savingDecor}
+              />
 
               {/* North Company Signboard Text + Welcome Banner */}
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-bold text-white">
-                    4. 北側正面公司名稱招牌（banner_text）
+                    北側正面公司名稱招牌（banner_text）
                   </label>
                   <input
                     type="text"
@@ -544,7 +418,7 @@ export function OwnerCustomizationModal({
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-bold text-white">
-                    5. 大廳迎賓標語（welcome_banner）
+                    大廳迎賓標語（welcome_banner）
                   </label>
                   <input
                     type="text"
@@ -568,7 +442,7 @@ export function OwnerCustomizationModal({
                   ) : (
                     <Save className="h-4 w-4" />
                   )}
-                  <span>儲存並即時同步至 3D 辦公室</span>
+                  <span>儲存三區配色並即時同步至 3D 空間</span>
                 </button>
               </div>
             </form>
@@ -687,62 +561,100 @@ export function OwnerCustomizationModal({
                 </div>
 
                 <div className="mt-4 space-y-2.5">
-                  {departmentsDraft.map((dept, idx) => (
-                    <div
-                      key={dept.id}
-                      className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2.5"
-                    >
-                      <span className="rounded-lg bg-slate-800 px-2 py-1 font-mono text-[11px] font-bold text-slate-300">
-                        第 {idx + 1} 排
-                      </span>
-                      <input
-                        type="text"
-                        maxLength={24}
-                        value={dept.name}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setDepartmentsDraft((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, name: val } : item
-                            )
-                          );
-                        }}
-                        placeholder="部門名稱"
-                        className="min-w-[140px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
-                      />
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] text-slate-400">桌數</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={30}
-                          value={dept.desk_count}
-                          onChange={(e) => {
-                            const v = Number.parseInt(e.target.value, 10);
-                            const safe = Number.isNaN(v)
-                              ? 1
-                              : Math.max(1, Math.min(30, v));
-                            setDepartmentsDraft((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, desk_count: safe } : item
-                              )
-                            );
-                          }}
-                          className="w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-center font-mono text-xs font-bold text-white"
-                        />
+                  {departmentsDraft.map((dept, idx) => {
+                    const empCount = getEmployeeDeskCount(dept.desk_count);
+                    const setEmp = (nextEmp: number) => {
+                      const evenEmp = normalizeEvenEmployeeCount(nextEmp);
+                      setDepartmentsDraft((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, desk_count: evenEmp + 1 } : item
+                        )
+                      );
+                    };
+                    return (
+                      <div
+                        key={dept.id}
+                        className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/90 p-3"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-lg bg-slate-800 px-2 py-1 font-mono text-[11px] font-bold text-slate-300">
+                            第 {idx + 1} 排
+                          </span>
+                          <input
+                            type="text"
+                            maxLength={24}
+                            value={dept.name}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDepartmentsDraft((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, name: val } : item
+                                )
+                              );
+                            }}
+                            placeholder="部門名稱"
+                            className="min-w-[140px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                          />
+                          <div className="flex items-center gap-1">
+                            <span className="text-[10px] text-slate-400">
+                              員工桌
+                            </span>
+                            <button
+                              type="button"
+                              disabled={empCount <= 2}
+                              onClick={() => setEmp(empCount - 2)}
+                              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] font-bold text-slate-200 hover:border-amber-400 disabled:opacity-35"
+                            >
+                              -2
+                            </button>
+                            <span className="min-w-[38px] text-center font-mono text-xs font-bold text-amber-300">
+                              {empCount}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={empCount >= 28}
+                              onClick={() => setEmp(empCount + 2)}
+                              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] font-bold text-slate-200 hover:border-amber-400 disabled:opacity-35"
+                            >
+                              +2
+                            </button>
+                            <span className="rounded-md bg-slate-800 px-2 py-1 text-[10px] text-slate-300">
+                              ＋1 主管桌 = {empCount + 1} 席
+                            </span>
+                          </div>
+                          {departmentsDraft.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveDepartment(idx)}
+                              title="刪除此部門"
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-slate-500">
+                            快速偶數員工桌：
+                          </span>
+                          {EVEN_EMPLOYEE_DESK_OPTIONS.map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setEmp(n)}
+                              className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold transition ${
+                                empCount === n
+                                  ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                                  : "border-slate-800 bg-slate-950 text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                      {departmentsDraft.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveDepartment(idx)}
-                          title="刪除此部門"
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div className="mt-4 flex justify-end">

@@ -1,5 +1,87 @@
 import * as THREE from "three";
 import type { FloorStyle } from "@/types/database";
+import {
+  adjustHexBrightness,
+  isDarkColor,
+  normalizeHexColor,
+} from "./office-theme";
+
+/**
+ * Generates a bright, true-to-color repeatable procedural floor CanvasTexture
+ * built directly around ANY owner-selected Hex color (`baseHex`), overlaid with
+ * refined architectural tile grout lines and subtle alternating tile sheen.
+ * Designed to pair with `metalness <= 0.05` so custom colors never render black.
+ */
+export function buildCustomColorFloorTexture(
+  baseHex: string,
+  repeatX = 12,
+  repeatY = 10
+): THREE.CanvasTexture {
+  const safeHex = normalizeHexColor(baseHex, "#f1f5f9");
+  const dark = isDarkColor(safeHex);
+  const altTileHex = adjustHexBrightness(safeHex, dark ? 7 : -5);
+  const groutHex = adjustHexBrightness(safeHex, dark ? 22 : -24);
+  const bevelRgba = dark
+    ? "rgba(255, 255, 255, 0.14)"
+    : "rgba(255, 255, 255, 0.52)";
+  const grainRgba = dark
+    ? "rgba(255, 255, 255, 0.04)"
+    : "rgba(15, 23, 42, 0.035)";
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    // 1. Exact owner-chosen base fill
+    ctx.fillStyle = safeHex;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // 2. Ultra-subtle alternating 2x2 architectural tile sheen
+    ctx.fillStyle = altTileHex;
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillRect(256, 256, 256, 256);
+
+    // 3. Delicate organic texture lines so surface feels tactile, never flat plastic
+    ctx.strokeStyle = grainRgba;
+    ctx.lineWidth = 1.5;
+    for (let y = 18; y < 512; y += 32) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(170, y + 3, 340, y - 3, 512, y);
+      ctx.stroke();
+    }
+
+    // 4. Crisp architectural tile grout lines
+    ctx.strokeStyle = groutHex;
+    ctx.lineWidth = 3.5;
+    ctx.strokeRect(2, 2, 252, 252);
+    ctx.strokeRect(258, 2, 252, 252);
+    ctx.strokeRect(2, 258, 252, 252);
+    ctx.strokeRect(258, 258, 252, 252);
+
+    // 5. Subtle inner bevel highlight
+    ctx.strokeStyle = bevelRgba;
+    ctx.lineWidth = 1.25;
+    ctx.strokeRect(6, 6, 244, 244);
+    ctx.strokeRect(262, 6, 244, 244);
+    ctx.strokeRect(6, 262, 244, 244);
+    ctx.strokeRect(262, 262, 244, 244);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(Math.max(2, repeatX), Math.max(2, repeatY));
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 /**
  * Generates bright, unmistakable repeatable procedural CanvasTextures for each FloorStyle:

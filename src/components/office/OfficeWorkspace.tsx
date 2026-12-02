@@ -12,6 +12,7 @@ import {
   formatZoneLabel,
   getMemberSpawnPosition,
 } from "@/lib/office-layout";
+import { normalizeRoomThemes } from "@/lib/office-theme";
 import { useOfficePresence } from "@/hooks/useOfficePresence";
 import { useChatSystem } from "@/hooks/useChatSystem";
 import { useWebRTC } from "@/hooks/useWebRTC";
@@ -154,7 +155,13 @@ export function OfficeWorkspace({
   );
 
   const workspaceCapacity =
-    activeWorkspace.max_capacity ?? activeWorkspace.max_seats ?? 6;
+    activeWorkspace.max_capacity ?? activeWorkspace.max_seats ?? 7;
+
+  // Normalized Three-Zone Independent Room Color Themes (lobby / boss / meeting)
+  const roomThemes = useMemo(
+    () => normalizeRoomThemes(activeWorkspace.room_themes),
+    [activeWorkspace.room_themes]
+  );
 
   // Dynamic programmatic 3D Office Layout (strictly 1 Column = 1 Department from departments_config)
   const layout = useMemo(
@@ -1417,6 +1424,7 @@ export function OfficeWorkspace({
         {activeMeetingRoom ? (
           <MeetingRoomScene3D
             room={activeMeetingRoom}
+            roomTheme={roomThemes.meeting}
             floorStyle={workspaceState.floor_style}
             wallColor={workspaceState.wall_color}
             deskTheme={workspaceState.desk_theme}
@@ -1441,6 +1449,7 @@ export function OfficeWorkspace({
             workspaceName={workspaceState.name}
             posterUrl={workspaceState.poster_url}
             welcomeBanner={workspaceState.welcome_banner}
+            roomTheme={roomThemes.boss}
             floorStyle={workspaceState.floor_style}
             wallColor={workspaceState.wall_color}
             deskTheme={workspaceState.desk_theme}
@@ -1464,6 +1473,7 @@ export function OfficeWorkspace({
             bannerStyle={workspaceState.banner_style}
             leftScreenUrl={workspaceState.left_screen_url}
             leftScreenType={workspaceState.left_screen_type}
+            roomTheme={roomThemes.lobby}
             floorStyle={workspaceState.floor_style}
             wallColor={workspaceState.wall_color}
             deskTheme={workspaceState.desk_theme}

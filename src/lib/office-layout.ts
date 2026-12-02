@@ -107,21 +107,46 @@ export function getSeatIdsForCapacity(maxCapacity: number): SeatId[] {
 
 export const ALL_SEAT_IDS: SeatId[] = getSeatIdsForCapacity(10);
 
+/** Preset even employee desk counts per department (paired face-to-face + 1 front Manager Desk). */
+export const EVEN_EMPLOYEE_DESK_OPTIONS = [2, 4, 6, 8, 10, 12] as const;
+
+/**
+ * Normalizes a department's employee desk count to an EVEN integer in [2, 28].
+ * Guarantees perfectly symmetric left-right face-to-face pairs with zero orphan desks.
+ */
+export function normalizeEvenEmployeeCount(rawEmployees: number): number {
+  const safe = Number.isFinite(rawEmployees) ? rawEmployees : 6;
+  const clamped = Math.max(2, Math.min(28, safe));
+  return Math.min(28, Math.max(2, Math.ceil(clamped / 2) * 2));
+}
+
+/**
+ * Converts any raw total department desk count into `1 Manager Desk + EVEN Employee Desks` (odd >= 3).
+ */
+export function normalizeDepartmentDeskCount(rawTotalDesks: number): number {
+  const safe = Number.isFinite(rawTotalDesks) ? rawTotalDesks : 7;
+  const emp = normalizeEvenEmployeeCount(Math.max(2, safe - 1));
+  return emp + 1;
+}
+
+/** Returns the even number of employee desks behind the 1 front Manager Desk. */
+export function getEmployeeDeskCount(totalDesks: number): number {
+  return Math.max(2, normalizeDepartmentDeskCount(totalDesks) - 1);
+}
+
 /**
  * Normalizes `workspaces.departments_config` with safe fallback when legacy workspaces have no JSON config yet.
+ * Enforces every department having `EVEN employee desks (>= 2) + 1 Manager Desk`.
  */
 export function normalizeDepartmentsConfig(
   rawConfig?: DepartmentConfig[] | null,
-  fallbackCapacity = 6
+  fallbackCapacity = 7
 ): DepartmentConfig[] {
   if (Array.isArray(rawConfig) && rawConfig.length > 0) {
     const cleaned = rawConfig.map((d, idx) => ({
       id: (d?.id || `dept-${idx + 1}`).trim() || `dept-${idx + 1}`,
       name: (d?.name || `部門 ${idx + 1}`).trim() || `部門 ${idx + 1}`,
-      desk_count: Math.max(
-        1,
-        Math.min(50, Math.floor(Number(d?.desk_count) || 4))
-      ),
+      desk_count: normalizeDepartmentDeskCount(Number(d?.desk_count) || 7),
     }));
     if (cleaned.length > 0) return cleaned;
   }
@@ -129,7 +154,7 @@ export function normalizeDepartmentsConfig(
     {
       id: "dept-1",
       name: "綜合部",
-      desk_count: Math.max(1, Math.min(50, Math.floor(fallbackCapacity || 6))),
+      desk_count: normalizeDepartmentDeskCount(fallbackCapacity || 7),
     },
   ];
 }
@@ -283,7 +308,7 @@ export function computeDynamicOfficeLayout(
       centerX: colX,
       minX: colX - 2.35,
       maxX: colX + 2.35,
-      minZ: managerStartZ - 1.85,
+      minZ: managerStartZ - 2.9,
       maxZ: localMaxZ + 0.45,
     });
   });

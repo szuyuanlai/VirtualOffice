@@ -136,8 +136,10 @@ export function useOfficePresence({
       const next: Record<string, PresenceUserState> = {};
       Object.entries(state).forEach(([key, entries]) => {
         if (entries && entries.length > 0) {
-          // Pick latest entry per member key
-          const latest = entries[entries.length - 1];
+          // Pick freshest entry by updatedAt so rapid mic/seat updates never regress to stale frames
+          const latest = entries.reduce((best, item) =>
+            (item?.updatedAt ?? 0) >= (best?.updatedAt ?? 0) ? item : best
+          );
           if (latest && latest.memberId) {
             next[key] = latest;
           }

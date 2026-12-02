@@ -5,6 +5,7 @@ import type { ThreeEvent } from "@react-three/fiber";
 import { Environment, Lightformer } from "@react-three/drei";
 import * as THREE from "three";
 import {
+  buildCustomColorFloorTexture,
   buildFloorTexture,
   getFloorFallbackColor,
 } from "@/lib/office-theme-3d";
@@ -62,6 +63,7 @@ export function StudioEnvironment() {
 }
 
 interface CustomFloorMeshProps {
+  floorColor?: string;
   floorStyle?: FloorStyle;
   width: number;
   depth: number;
@@ -71,9 +73,11 @@ interface CustomFloorMeshProps {
 
 /**
  * Bulletproof customizable 3D floor mesh that cleanly rebuilds & remounts its material
- * whenever `floorStyle` or dimensions change (eliminating WebGL black-floor texture bugs).
+ * whenever `floorColor` / `floorStyle` or dimensions change (metalness kept <= 0.05 so any
+ * custom color renders bright, crisp, and never turns black).
  */
 export function CustomFloorMesh({
+  floorColor,
   floorStyle = "light_tile",
   width,
   depth,
@@ -85,14 +89,16 @@ export function CustomFloorMesh({
   const [texture, setTexture] = useState<THREE.CanvasTexture | null>(null);
 
   useEffect(() => {
-    const tex = buildFloorTexture(floorStyle, repeatX, repeatY);
+    const tex = floorColor
+      ? buildCustomColorFloorTexture(floorColor, repeatX, repeatY)
+      : buildFloorTexture(floorStyle, repeatX, repeatY);
     setTexture(tex);
     return () => {
       tex.dispose();
     };
-  }, [floorStyle, repeatX, repeatY]);
+  }, [floorColor, floorStyle, repeatX, repeatY]);
 
-  const fallbackColor = getFloorFallbackColor(floorStyle);
+  const fallbackColor = floorColor || getFloorFallbackColor(floorStyle);
 
   return (
     <mesh
@@ -103,11 +109,15 @@ export function CustomFloorMesh({
     >
       <planeGeometry args={[width, depth]} />
       <meshStandardMaterial
-        key={texture ? `floor-${texture.uuid}` : `floor-solid-${floorStyle}`}
+        key={
+          texture
+            ? `floor-${texture.uuid}`
+            : `floor-solid-${floorColor || floorStyle}`
+        }
         map={texture ?? undefined}
         color={texture ? "#ffffff" : fallbackColor}
-        roughness={0.78}
-        metalness={0.05}
+        roughness={0.82}
+        metalness={0.04}
       />
     </mesh>
   );

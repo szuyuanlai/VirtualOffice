@@ -286,53 +286,67 @@ export function AvatarMesh3D({
         </group>
       )}
 
-      {/* Overhead Floating Name + Unified Status Light + Optional Translucent Meeting Mic Icon */}
+      {/* Overhead Floating Name + Unified Status Light + Translucent Meeting Room Mic Status Badge */}
       {!hideHtmlOverlays && (
         <Html
-          position={[0, role === "owner" ? 2.18 : 2.02, 0]}
+          position={[
+            0,
+            role === "owner"
+              ? showMicStatus
+                ? 2.34
+                : 2.18
+              : showMicStatus
+              ? 2.18
+              : 2.02,
+            0,
+          ]}
           center
           distanceFactor={15}
           zIndexRange={[10, 0]}
           style={{ pointerEvents: "none" }}
         >
-          <div className="flex flex-col items-center gap-0.5 select-none">
-            <div className="flex items-center gap-1.5">
-              <div className="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-md">
-                <span
-                  className={`h-2 w-2 rounded-full ${indicator.dotClass}`}
-                />
-                <span>
-                  {displayName}
-                  {isSelf ? " (我)" : ""}
-                </span>
-                <span className="rounded bg-white/10 px-1 text-[9px] text-slate-200">
-                  {jobTitle?.trim() || formatRoleLabel(role)}
-                </span>
-                {isDnd && (
-                  <span className="rounded bg-red-500/25 px-1 text-[9px] text-red-300">
-                    勿擾
-                  </span>
+          <div className="flex flex-col items-center gap-1 select-none">
+            {/* Translucent Circular Meeting Room Microphone Badge directly above name pill */}
+            {showMicStatus && (
+              <span
+                title={isMicOpen ? "開麥發言中" : "已靜音 / 關麥"}
+                aria-label={isMicOpen ? "開麥中" : "關麥中"}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur-sm text-white shadow-md ${
+                  isMicOpen
+                    ? "bg-emerald-500/35 border-emerald-400/50"
+                    : "bg-red-500/35 border-red-400/50"
+                }`}
+              >
+                {isMicOpen ? (
+                  <Mic
+                    className="h-4 w-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
+                    strokeWidth={2.4}
+                  />
+                ) : (
+                  <MicOff
+                    className="h-4 w-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
+                    strokeWidth={2.4}
+                  />
                 )}
-              </div>
+              </span>
+            )}
 
-              {/* Translucent Meeting Room Microphone Status Badge */}
-              {showMicStatus && (
-                <span
-                  title={isMicOpen ? "開麥中" : "已靜音"}
-                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full border backdrop-blur-sm shadow-sm ${
-                    isMicOpen
-                      ? "border-emerald-400/50 bg-emerald-500/30 text-emerald-300"
-                      : "border-red-400/50 bg-red-500/30 text-red-300"
-                  }`}
-                >
-                  {isMicOpen ? (
-                    <Mic className="h-3.5 w-3.5" />
-                  ) : (
-                    <MicOff className="h-3.5 w-3.5" />
-                  )}
+            <div className="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-md">
+              <span className={`h-2 w-2 rounded-full ${indicator.dotClass}`} />
+              <span>
+                {displayName}
+                {isSelf ? " (我)" : ""}
+              </span>
+              <span className="rounded bg-white/10 px-1 text-[9px] text-slate-200">
+                {jobTitle?.trim() || formatRoleLabel(role)}
+              </span>
+              {isDnd && (
+                <span className="rounded bg-red-500/25 px-1 text-[9px] text-red-300">
+                  勿擾
                 </span>
               )}
             </div>
+
             {statusNote && (
               <div className="max-w-[140px] truncate rounded-md bg-white/90 px-1.5 py-0.5 text-[9px] font-medium text-slate-700 shadow-sm ring-1 ring-slate-200">
                 {statusNote}

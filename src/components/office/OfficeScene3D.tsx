@@ -14,8 +14,10 @@ import {
 } from "@/lib/office-layout";
 import {
   BANNER_FONT_OPTIONS,
-  getDeskPalette,
-  getWallPalette,
+  DEFAULT_ROOM_THEMES,
+  deriveDeskPaletteFromHex,
+  deriveWallPaletteFromHex,
+  isDarkColor,
   normalizeBannerStyle,
 } from "@/lib/office-theme";
 import { AvatarMesh3D } from "./AvatarMesh3D";
@@ -26,6 +28,7 @@ import type {
   FloorStyle,
   LeftScreenType,
   PresenceUserState,
+  RoomColorSet,
   WallColor,
   WorkspaceMember,
 } from "@/types/database";
@@ -40,6 +43,7 @@ export interface OfficeScene3DProps {
   bannerStyle?: BannerStyle;
   leftScreenUrl?: string | null;
   leftScreenType?: LeftScreenType;
+  roomTheme?: RoomColorSet;
   floorStyle?: FloorStyle;
   wallColor?: WallColor;
   deskTheme?: DeskTheme;
@@ -456,6 +460,245 @@ function buildSignPlaqueTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
   return tex;
+}
+
+/**
+ * High-resolution transparent CanvasTexture for Floor-Painted Department Stencil Text
+ * placed flat on the front walkway of each department mat (never blocks 3D view or modals).
+ */
+function buildDepartmentFloorStencilTexture(
+  deptName: string,
+  darkFloor: boolean
+): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 256;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    ctx.clearRect(0, 0, 1024, 256);
+
+    const ink = darkFloor
+      ? "rgba(248, 250, 252, 0.88)"
+      : "rgba(15, 23, 42, 0.82)";
+    const accent = darkFloor
+      ? "rgba(56, 189, 248, 0.78)"
+      : "rgba(79, 70, 229, 0.62)";
+    const subInk = darkFloor
+      ? "rgba(203, 213, 225, 0.72)"
+      : "rgba(51, 65, 85, 0.65)";
+
+    // Top & bottom subtle architectural floor-marking lines
+    ctx.fillStyle = accent;
+    ctx.fillRect(90, 34, 844, 6);
+    ctx.fillRect(190, 214, 644, 4);
+
+    // Side chevron/bracket accents
+    ctx.fillRect(90, 34, 6, 48);
+    ctx.fillRect(928, 34, 6, 48);
+
+    // Crisp painted department name
+    const cleanName = (deptName.trim() || "部門區").slice(0, 12);
+    const fontSize = cleanName.length > 7 ? 74 : 96;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = ink;
+    ctx.font = `900 ${fontSize}px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif`;
+    ctx.fillText(cleanName, 512, 126);
+
+    ctx.fillStyle = subInk;
+    ctx.font =
+      'bold 24px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
+    ctx.fillText("DEPARTMENT ZONE", 512, 188);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * High-resolution 3D Horizontal Department Nameplate Texture mounted on the outer
+ * front modesty panel of each department's front 2x-wide Manager Desk.
+ */
+function buildManagerFrontDeptPlaqueTexture(
+  deptName: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 768;
+  canvas.height = 160;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 768, 160);
+    grad.addColorStop(0, "#0f172a");
+    grad.addColorStop(0.5, "#1e293b");
+    grad.addColorStop(1, "#0f172a");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 768, 160);
+
+    // Crisp outer border & left/right cyan-indigo accent bars
+    ctx.strokeStyle = "rgba(99, 102, 241, 0.7)";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(8, 8, 752, 144);
+
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(22, 26, 12, 108);
+    ctx.fillRect(734, 26, 12, 108);
+
+    const cleanName = (deptName.trim() || "部門區").slice(0, 12);
+    const fontSize = cleanName.length > 7 ? 56 : 70;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `bold ${fontSize}px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif`;
+    ctx.fillText(cleanName, 384, 82);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Helper to create a rounded-rectangle Three.js ShapeGeometry for soft floor mats.
+ */
+function createRoundedRectGeometry(
+  width: number,
+  height: number,
+  radius: number
+): THREE.ShapeGeometry {
+  const w = Math.max(0.5, width);
+  const h = Math.max(0.5, height);
+  const r = Math.min(radius, w / 2 - 0.05, h / 2 - 0.05);
+  const x = -w / 2;
+  const y = -h / 2;
+
+  const shape = new THREE.Shape();
+  shape.moveTo(x + r, y);
+  shape.lineTo(x + w - r, y);
+  shape.quadraticCurveTo(x + w, y, x + w, y + r);
+  shape.lineTo(x + w, y + h - r);
+  shape.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  shape.lineTo(x + r, y + h);
+  shape.quadraticCurveTo(x, y + h, x, y + h - r);
+  shape.lineTo(x, y + r);
+  shape.quadraticCurveTo(x, y, x + r, y);
+
+  return new THREE.ShapeGeometry(shape, 12);
+}
+
+/**
+ * Soft Pale-Green Rounded Resting Floor Mat for the Shared Lounge / Break Area.
+ * Clearly distinguishes the relaxation & flex-seat area from regular department desks.
+ */
+function LoungeRestFloorMat3D({
+  centerX,
+  centerZ,
+  width,
+  depth,
+}: {
+  centerX: number;
+  centerZ: number;
+  width: number;
+  depth: number;
+}) {
+  const outerGeom = useMemo(
+    () => createRoundedRectGeometry(width + 0.24, depth + 0.24, 0.85),
+    [depth, width]
+  );
+  const innerGeom = useMemo(
+    () => createRoundedRectGeometry(width, depth, 0.72),
+    [depth, width]
+  );
+
+  useEffect(() => {
+    return () => {
+      outerGeom.dispose();
+      innerGeom.dispose();
+    };
+  }, [innerGeom, outerGeom]);
+
+  return (
+    <group>
+      {/* Subtle Mint-Green Border Rim (#bbf7d0) */}
+      <mesh
+        geometry={outerGeom}
+        position={[centerX, 0.013, centerZ]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+      >
+        <meshStandardMaterial
+          color="#bbf7d0"
+          roughness={0.88}
+          metalness={0.02}
+        />
+      </mesh>
+      {/* Main Soft Pale-Green Resting Floor Pad (#dcfce7) */}
+      <mesh
+        geometry={innerGeom}
+        position={[centerX, 0.019, centerZ]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+      >
+        <meshStandardMaterial
+          color="#dcfce7"
+          roughness={0.88}
+          metalness={0.02}
+        />
+      </mesh>
+    </group>
+  );
+}
+
+/**
+ * 3D Horizontal Department Plaque mounted directly on the front outer face of a Manager Desk.
+ */
+function ManagerDepartmentPlaque3D({
+  departmentName,
+  zOffset,
+}: {
+  departmentName: string;
+  zOffset: number;
+}) {
+  const [tex, setTex] = useState<THREE.CanvasTexture | null>(null);
+
+  useEffect(() => {
+    const t = buildManagerFrontDeptPlaqueTexture(departmentName);
+    setTex(t);
+    return () => t.dispose();
+  }, [departmentName]);
+
+  return (
+    <group position={[0, 0.43, zOffset]}>
+      {/* Metallic backing plaque */}
+      <mesh castShadow>
+        <boxGeometry args={[2.38, 0.44, 0.05]} />
+        <meshStandardMaterial
+          color="#0f172a"
+          roughness={0.35}
+          metalness={0.45}
+        />
+      </mesh>
+      {/* High-res Department Name Face */}
+      <mesh position={[0, 0, 0.028]}>
+        <planeGeometry args={[2.28, 0.38]} />
+        {tex ? (
+          <meshBasicMaterial
+            key={`mgr-dept-${tex.uuid}`}
+            map={tex}
+            toneMapped={false}
+          />
+        ) : (
+          <meshStandardMaterial color="#1e293b" />
+        )}
+      </mesh>
+    </group>
+  );
 }
 
 function CompanyBannerSign3D({
@@ -939,13 +1182,13 @@ function PersonalSeatAura3D({
  */
 function DeskUnit3D({
   desk,
-  deskTheme,
+  deskColor,
   isMine,
   hideHtmlOverlays,
   onClickDesk,
 }: {
   desk: DynamicDeskPlacement;
-  deskTheme?: DeskTheme;
+  deskColor: string;
   isMine: boolean;
   hideHtmlOverlays: boolean;
   onClickDesk: (member: WorkspaceMember) => void;
@@ -953,18 +1196,17 @@ function DeskUnit3D({
   const [hovered, setHovered] = useState(false);
   const occupant = desk.member;
   const hasSticky = Boolean(occupant?.sticky_note?.trim());
-  const palette = getDeskPalette(deskTheme);
+  const palette = useMemo(
+    () => deriveDeskPaletteFromHex(deskColor),
+    [deskColor]
+  );
 
   const tabletopColor = hovered
     ? "#a5b4fc"
-    : isMine
-    ? "#dbeafe"
-    : desk.variant === "owner"
-    ? palette.ownerHex
     : desk.variant === "manager"
     ? palette.managerHex
     : occupant
-    ? palette.occupiedHex
+    ? palette.baseHex
     : palette.emptyHex;
 
   const halfW = desk.width / 2 - 0.1;
@@ -1010,15 +1252,30 @@ function DeskUnit3D({
         {/* Tabletop */}
         <mesh position={[0, 0.76, 0]} castShadow receiveShadow>
           <boxGeometry args={[desk.width, 0.08, desk.depth]} />
-          <meshStandardMaterial color={tabletopColor} roughness={0.48} />
+          <meshStandardMaterial
+            color={tabletopColor}
+            roughness={0.46}
+            metalness={0.04}
+          />
         </mesh>
 
-        {/* Modesty Front Panel for Manager Desks */}
+        {/* Modesty Front Panel + 3D Department Horizontal Plaque for Manager Desks */}
         {(desk.variant === "owner" || desk.variant === "manager") && (
-          <mesh position={[0, 0.42, desk.depth / 2 - 0.08]} castShadow>
-            <boxGeometry args={[desk.width - 0.18, 0.62, 0.05]} />
-            <meshStandardMaterial color={palette.modestyHex} roughness={0.55} />
-          </mesh>
+          <>
+            <mesh position={[0, 0.42, desk.depth / 2 - 0.08]} castShadow>
+              <boxGeometry args={[desk.width - 0.18, 0.62, 0.05]} />
+              <meshStandardMaterial
+                color={palette.modestyHex}
+                roughness={0.55}
+              />
+            </mesh>
+            {desk.variant === "manager" && (
+              <ManagerDepartmentPlaque3D
+                departmentName={desk.department}
+                zOffset={desk.depth / 2 - 0.03}
+              />
+            )}
+          </>
         )}
 
         {/* Sleek Low Acoustic Spine Divider on Back Edge of Paired Employee Desks */}
@@ -1155,21 +1412,26 @@ function DeskUnit3D({
 }
 
 /**
- * Department Floor Zone Band + Embedded Floor Plaque (no floating HTML overlap).
+ * Department Floor Zone Band + Crisp Floor-Painted Department Stencil Text
+ * on the front aisle edge (high-res transparent CanvasTexture — zero UI overlap).
  */
-function DepartmentZoneBand3D({ band }: { band: DepartmentBand }) {
-  const [plaqueTex, setPlaqueTex] = useState<THREE.CanvasTexture | null>(null);
+function DepartmentZoneBand3D({
+  band,
+  floorColor,
+}: {
+  band: DepartmentBand;
+  floorColor: string;
+}) {
+  const darkFloor = isDarkColor(floorColor);
+  const [stencilTex, setStencilTex] = useState<THREE.CanvasTexture | null>(
+    null
+  );
 
   useEffect(() => {
-    const tex = buildSignPlaqueTexture(
-      band.name,
-      `${band.deskCount} 席部門專區`,
-      "#1e293b",
-      "#6366f1"
-    );
-    setPlaqueTex(tex);
+    const tex = buildDepartmentFloorStencilTexture(band.name, darkFloor);
+    setStencilTex(tex);
     return () => tex.dispose();
-  }, [band.deskCount, band.name]);
+  }, [band.name, darkFloor]);
 
   const width = band.maxX - band.minX;
   const depth = band.maxZ - band.minZ;
@@ -1177,30 +1439,37 @@ function DepartmentZoneBand3D({ band }: { band: DepartmentBand }) {
 
   return (
     <group>
+      {/* Subtle architectural department floor zone frame */}
       <mesh
-        position={[band.centerX, 0.015, centerZ]}
+        position={[band.centerX, 0.014, centerZ]}
         rotation={[-Math.PI / 2, 0, 0]}
         receiveShadow
       >
         <planeGeometry args={[width, depth]} />
         <meshStandardMaterial
-          color="#dce6f4"
+          color={darkFloor ? "#e2e8f0" : "#94a3b8"}
           roughness={0.92}
+          metalness={0.02}
           transparent
-          opacity={0.55}
+          opacity={darkFloor ? 0.14 : 0.16}
         />
       </mesh>
-      <mesh
-        position={[band.centerX, 0.022, band.minZ + 0.35]}
-        rotation={[-Math.PI / 2, 0, 0]}
-      >
-        <planeGeometry args={[2.1, 0.56]} />
-        {plaqueTex ? (
-          <meshBasicMaterial map={plaqueTex} toneMapped={false} />
-        ) : (
-          <meshStandardMaterial color="#1e293b" />
-        )}
-      </mesh>
+      {/* Painted Floor Stencil Department Name at Front Walkway Edge */}
+      {stencilTex && (
+        <mesh
+          position={[band.centerX, 0.024, band.minZ + 0.54]}
+          rotation={[-Math.PI / 2, 0, 0]}
+        >
+          <planeGeometry args={[3.9, 0.96]} />
+          <meshBasicMaterial
+            key={`dept-stencil-${stencilTex.uuid}`}
+            map={stencilTex}
+            transparent
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </mesh>
+      )}
     </group>
   );
 }
@@ -1523,9 +1792,8 @@ function OfficeWorld({
   bannerStyle,
   leftScreenUrl,
   leftScreenType,
+  roomTheme,
   floorStyle = "light_tile",
-  wallColor = "pure_white",
-  deskTheme = "natural_oak",
   activeMeetingCount,
   currentMember,
   myOutfitColor,
@@ -1548,7 +1816,11 @@ function OfficeWorld({
   const meetingDoorArmedRef = useRef(true);
   const ownerDoorArmedRef = useRef(true);
 
-  const wallPalette = useMemo(() => getWallPalette(wallColor), [wallColor]);
+  const resolvedTheme = roomTheme ?? DEFAULT_ROOM_THEMES.lobby;
+  const wallPalette = useMemo(
+    () => deriveWallPaletteFromHex(resolvedTheme.wall),
+    [resolvedTheme.wall]
+  );
 
   useEffect(() => {
     myPosRef.current = myPosition;
@@ -1743,8 +2015,9 @@ function OfficeWorld({
         color="#e0e7ff"
       />
 
-      {/* Dynamic Architectural Floor with Customizable Material (Tile / Wood / Marble) */}
+      {/* Dynamic Architectural Floor with Customizable Lobby Color Texture */}
       <CustomFloorMesh
+        floorColor={resolvedTheme.floor}
         floorStyle={floorStyle}
         width={floor.width}
         depth={floor.depth}
@@ -1820,38 +2093,35 @@ function OfficeWorld({
         onClickDoor={onTriggerMeetingDoor}
       />
 
-      {/* Department Floor Zone Bands */}
+      {/* Department Floor Zone Bands + Painted Front-Aisle Department Stencils */}
       {layout.departments.map((band) => (
-        <DepartmentZoneBand3D key={band.id} band={band} />
+        <DepartmentZoneBand3D
+          key={band.id}
+          band={band}
+          floorColor={resolvedTheme.floor}
+        />
       ))}
 
-      {/* Dynamic Desks (2x Perpendicular Manager Desk + Face-to-Face Paired Employee Desks) */}
+      {/* Dynamic Desks (2x Perpendicular Manager Desk w/ Front Dept Plaque + Face-to-Face Even Employee Desks) */}
       {layout.desks.map((desk) => (
         <DeskUnit3D
           key={desk.key}
           desk={desk}
-          deskTheme={deskTheme}
+          deskColor={resolvedTheme.desk}
           isMine={desk.member?.id === currentMember.id}
           hideHtmlOverlays={hideHtmlOverlays}
           onClickDesk={onClickDesk}
         />
       ))}
 
-      {/* Dynamic Shared Lounge Buffer Area (South of Departments) */}
+      {/* Dynamic Shared Lounge Buffer Area (South of Departments) with Soft Pale-Green Resting Mat */}
       <group>
-        <mesh
-          position={[loungeCenterX, 0.02, loungeCenterZ]}
-          rotation={[-Math.PI / 2, 0, 0]}
-          receiveShadow
-        >
-          <planeGeometry args={[loungeW, loungeD]} />
-          <meshStandardMaterial
-            color="#d8efe8"
-            roughness={0.9}
-            transparent
-            opacity={0.78}
-          />
-        </mesh>
+        <LoungeRestFloorMat3D
+          centerX={loungeCenterX}
+          centerZ={loungeCenterZ}
+          width={loungeW}
+          depth={loungeD}
+        />
 
         {/* Lounge Sofa */}
         <mesh

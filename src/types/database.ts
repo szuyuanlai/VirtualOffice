@@ -11,6 +11,19 @@ export type DeskTheme = "minimal_white" | "natural_oak" | "dark_walnut";
 export type BannerFontStyle = "sans" | "serif" | "mono" | "rounded";
 export type BannerBgStyle = "none_3d" | "dark_gold" | "minimal_white" | "neon_glow";
 export type LeftScreenType = "image" | "video" | null;
+export type RoomThemeZone = "lobby" | "boss" | "meeting";
+
+export interface RoomColorSet {
+  floor: string;
+  wall: string;
+  desk: string;
+}
+
+export interface RoomThemes {
+  lobby: RoomColorSet;
+  boss: RoomColorSet;
+  meeting: RoomColorSet;
+}
 
 export interface DepartmentConfig {
   id: string;
@@ -66,6 +79,7 @@ export interface Workspace {
   banner_style?: BannerStyle;
   left_screen_url?: string | null;
   left_screen_type?: LeftScreenType;
+  room_themes?: RoomThemes;
   created_at: string;
   updated_at: string;
 }

@@ -8,7 +8,11 @@ import {
   computeMeetingRoomLayout,
   type MeetingChairSlot,
 } from "@/lib/office-layout";
-import { getDeskPalette, getWallPalette } from "@/lib/office-theme";
+import {
+  DEFAULT_ROOM_THEMES,
+  deriveDeskPaletteFromHex,
+  deriveWallPaletteFromHex,
+} from "@/lib/office-theme";
 import { AvatarMesh3D } from "./AvatarMesh3D";
 import { CustomFloorMesh, StudioEnvironment } from "./StudioEnvironment";
 import type {
@@ -16,12 +20,14 @@ import type {
   FloorStyle,
   MeetingRoom,
   PresenceUserState,
+  RoomColorSet,
   WallColor,
   WorkspaceMember,
 } from "@/types/database";
 
 export interface MeetingRoomScene3DProps {
   room: MeetingRoom;
+  roomTheme?: RoomColorSet;
   floorStyle?: FloorStyle;
   wallColor?: WallColor;
   deskTheme?: DeskTheme;
@@ -446,9 +452,8 @@ function MeetingExitDoor3D({
  */
 function MeetingRoomWorld({
   room,
+  roomTheme,
   floorStyle = "light_tile",
-  wallColor = "pure_white",
-  deskTheme = "natural_oak",
   currentMember,
   myOutfitColor,
   mySeatIndex,
@@ -464,8 +469,15 @@ function MeetingRoomWorld({
     () => computeMeetingRoomLayout(room.capacity ?? 7),
     [room.capacity]
   );
-  const wallPalette = useMemo(() => getWallPalette(wallColor), [wallColor]);
-  const deskPalette = useMemo(() => getDeskPalette(deskTheme), [deskTheme]);
+  const resolvedTheme = roomTheme ?? DEFAULT_ROOM_THEMES.meeting;
+  const wallPalette = useMemo(
+    () => deriveWallPaletteFromHex(resolvedTheme.wall),
+    [resolvedTheme.wall]
+  );
+  const deskPalette = useMemo(
+    () => deriveDeskPaletteFromHex(resolvedTheme.desk),
+    [resolvedTheme.desk]
+  );
 
   const memberById = useMemo(() => {
     const map = new Map<string, WorkspaceMember>();
@@ -504,25 +516,26 @@ function MeetingRoomWorld({
 
       {/* Dynamic Independent Conference Room Floor (non-interactive — clicking floor does NOT walk) */}
       <CustomFloorMesh
+        floorColor={resolvedTheme.floor}
         floorStyle={floorStyle}
         width={spec.roomWidth}
         depth={spec.roomDepth}
         position={[0, 0, spec.roomCenterZ]}
       />
 
-      {/* Conference table carpet pad */}
+      {/* Subtle Conference Table Rug Accent (keeps custom floor color clearly visible) */}
       <mesh
-        position={[0, 0.015, spec.tableCenterZ]}
+        position={[0, 0.014, spec.tableCenterZ]}
         rotation={[-Math.PI / 2, 0, 0]}
         receiveShadow
       >
-        <planeGeometry args={[7.4, spec.tableLength + 3.2]} />
+        <planeGeometry args={[6.8, spec.tableLength + 2.4]} />
         <meshStandardMaterial
-          color="#dce6f4"
-          roughness={0.92}
-          metalness={0.04}
+          color="#ffffff"
+          roughness={0.94}
+          metalness={0.02}
           transparent
-          opacity={0.72}
+          opacity={0.14}
         />
       </mesh>
 
@@ -561,20 +574,15 @@ function MeetingRoomWorld({
         stream={activeProjectionStream}
       />
 
-      {/* Dynamic-Length Executive Conference Table */}
+      {/* Dynamic-Length Clean Executive Conference Table (table runner removed — pure unified tabletop) */}
       <group position={[0, 0, spec.tableCenterZ]}>
         <mesh position={[0, 0.78, 0]} castShadow receiveShadow>
           <boxGeometry args={[spec.tableWidth, 0.12, spec.tableLength]} />
           <meshStandardMaterial
-            color={deskPalette.managerHex}
-            roughness={0.38}
+            color={deskPalette.baseHex}
+            roughness={0.42}
+            metalness={0.04}
           />
-        </mesh>
-        <mesh position={[0, 0.845, 0]}>
-          <boxGeometry
-            args={[0.92, 0.015, Math.max(2.0, spec.tableLength - 1.1)]}
-          />
-          <meshStandardMaterial color={deskPalette.ownerHex} roughness={0.5} />
         </mesh>
         {[
           -spec.tableLength * 0.32,
