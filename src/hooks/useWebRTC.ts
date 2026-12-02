@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import type { OfficeZone, WorkspaceMember } from "@/types/database";
+import type { WorkspaceMember } from "@/types/database";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -34,7 +34,7 @@ interface UseWebRTCParams {
   currentMember: WorkspaceMember;
   isClockedIn: boolean;
   isDnd: boolean;
-  currentZone: OfficeZone;
+  activeMeetingRoomId: string | null;
 }
 
 export function useWebRTC({
@@ -42,7 +42,7 @@ export function useWebRTC({
   currentMember,
   isClockedIn,
   isDnd,
-  currentZone,
+  activeMeetingRoomId,
 }: UseWebRTCParams) {
   const supabase = useMemo(() => createClient(), []);
   const signalChannelRef = useRef<RealtimeChannel | null>(null);
@@ -80,8 +80,8 @@ export function useWebRTC({
   // Fresh refs for signaling callbacks
   const isDndRef = useRef(isDnd);
   isDndRef.current = isDnd;
-  const currentZoneRef = useRef(currentZone);
-  currentZoneRef.current = currentZone;
+  const activeMeetingRoomIdRef = useRef(activeMeetingRoomId);
+  activeMeetingRoomIdRef.current = activeMeetingRoomId;
   const activePrivateCallRef = useRef(activePrivateCall);
   activePrivateCallRef.current = activePrivateCall;
   const inMeetingAudioRef = useRef(inMeetingAudio);
@@ -127,9 +127,10 @@ export function useWebRTC({
 
   // Clean up all meeting room peers & streams
   const cleanupMeetingRoom = useCallback(
-    (notifyPeers = true) => {
-      if (notifyPeers && signalChannelRef.current) {
-        void sendSignal("meeting_leave", {});
+    (notifyPeers = true, overrideRoomId?: string | null) => {
+      const targetRoomId = overrideRoomId ?? activeMeetingRoomIdRef.current;
+      if (notifyPeers && signalChannelRef.current && targetRoomId) {
+        void sendSignal("meeting_leave", { roomId: targetRoomId });
       }
       meetingPcsRef.current.forEach((pc) => pc.close());
       meetingPcsRef.current.clear();
@@ -163,9 +164,10 @@ export function useWebRTC({
       const pc = new RTCPeerConnection(RTC_CONFIG);
 
       pc.onicecandidate = (e) => {
-        if (e.candidate) {
+        if (e.candidate && activeMeetingRoomIdRef.current) {
           void sendSignal("meeting_ice", {
             toMemberId: peerMemberId,
+            roomId: activeMeetingRoomIdRef.current,
             candidate: e.candidate.toJSON(),
           });
         }
@@ -230,6 +232,7 @@ export function useWebRTC({
 
   const sendMeetingOffer = useCallback(
     async (peerMemberId: string, peerName?: string) => {
+      if (!activeMeetingRoomIdRef.current) return;
       const pc = getOrCreateMeetingPc(peerMemberId, peerName);
       const offer = await pc.createOffer({
         offerToReceiveAudio: true,
@@ -238,6 +241,7 @@ export function useWebRTC({
       await pc.setLocalDescription(offer);
       await sendSignal("meeting_offer", {
         toMemberId: peerMemberId,
+        roomId: activeMeetingRoomIdRef.current,
         sdp: offer,
       });
     },
@@ -430,16 +434,20 @@ export function useWebRTC({
       }
     });
 
-    // --- Meeting Room Multi-User Voice & Virtual Projection Screen Signaling ---
+    // --- Room-Scoped Meeting Room Multi-User Voice & Virtual Projection Screen Signaling ---
     ch.on("broadcast", { event: "meeting_join" }, async ({ payload }) => {
-      if (currentZoneRef.current !== "meeting_room") return;
+      if (
+        !activeMeetingRoomIdRef.current ||
+        payload.roomId !== activeMeetingRoomIdRef.current
+      ) {
+        return;
+      }
       const peerId = payload.fromMemberId as string;
       const peerName = payload.fromName as string;
       if (!peerId || peerId === currentMember.id) return;
 
       meetingPeerNamesRef.current.set(peerId, peerName);
 
-      // If we are actively in meeting audio OR sharing screen, initiate offer to newcomer
       if (inMeetingAudioRef.current || localScreenStreamRef.current) {
         await sendMeetingOffer(peerId, peerName);
       }
@@ -447,7 +455,12 @@ export function useWebRTC({
 
     ch.on("broadcast", { event: "meeting_offer" }, async ({ payload }) => {
       if (payload.toMemberId !== currentMember.id) return;
-      if (currentZoneRef.current !== "meeting_room") return;
+      if (
+        !activeMeetingRoomIdRef.current ||
+        payload.roomId !== activeMeetingRoomIdRef.current
+      ) {
+        return;
+      }
       const peerId = payload.fromMemberId as string;
       const peerName = payload.fromName as string;
 
@@ -458,6 +471,7 @@ export function useWebRTC({
         await pc.setLocalDescription(answer);
         await sendSignal("meeting_answer", {
           toMemberId: peerId,
+          roomId: activeMeetingRoomIdRef.current,
           sdp: answer,
         });
       } catch {
@@ -467,6 +481,12 @@ export function useWebRTC({
 
     ch.on("broadcast", { event: "meeting_answer" }, async ({ payload }) => {
       if (payload.toMemberId !== currentMember.id) return;
+      if (
+        !activeMeetingRoomIdRef.current ||
+        payload.roomId !== activeMeetingRoomIdRef.current
+      ) {
+        return;
+      }
       const pc = meetingPcsRef.current.get(payload.fromMemberId);
       if (pc && pc.signalingState === "have-local-offer") {
         await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
@@ -475,6 +495,12 @@ export function useWebRTC({
 
     ch.on("broadcast", { event: "meeting_ice" }, async ({ payload }) => {
       if (payload.toMemberId !== currentMember.id) return;
+      if (
+        !activeMeetingRoomIdRef.current ||
+        payload.roomId !== activeMeetingRoomIdRef.current
+      ) {
+        return;
+      }
       const pc = meetingPcsRef.current.get(payload.fromMemberId);
       if (pc && payload.candidate) {
         try {
@@ -486,6 +512,13 @@ export function useWebRTC({
     });
 
     ch.on("broadcast", { event: "meeting_leave" }, ({ payload }) => {
+      if (
+        payload.roomId &&
+        activeMeetingRoomIdRef.current &&
+        payload.roomId !== activeMeetingRoomIdRef.current
+      ) {
+        return;
+      }
       const peerId = payload.fromMemberId as string;
       const pc = meetingPcsRef.current.get(peerId);
       if (pc) {
@@ -503,6 +536,13 @@ export function useWebRTC({
     });
 
     ch.on("broadcast", { event: "meeting_screen_stopped" }, ({ payload }) => {
+      if (
+        payload.roomId &&
+        activeMeetingRoomIdRef.current &&
+        payload.roomId !== activeMeetingRoomIdRef.current
+      ) {
+        return;
+      }
       const peerId = payload.fromMemberId as string;
       setRemoteScreenShare((prev) =>
         prev?.presenterMemberId === peerId ? null : prev
@@ -534,22 +574,22 @@ export function useWebRTC({
     workspaceId,
   ]);
 
-  // Announce presence upon entering Meeting Room (to receive active screen share), and auto-leave upon exiting
+  // Track room transitions cleanly (announce join in new room, teardown previous room)
+  const prevRoomRef = useRef<string | null>(null);
   useEffect(() => {
+    const prevRoom = prevRoomRef.current;
+    prevRoomRef.current = activeMeetingRoomId;
+
     if (!isClockedIn) return;
-    if (currentZone === "meeting_room") {
-      // Quietly announce arrival in meeting room so any active presenter pushes the projection stream
-      void sendSignal("meeting_join", {});
-    } else {
-      if (
-        inMeetingAudioRef.current ||
-        localScreenStreamRef.current ||
-        meetingPcsRef.current.size > 0
-      ) {
-        cleanupMeetingRoom(true);
-      }
+
+    if (prevRoom && prevRoom !== activeMeetingRoomId) {
+      cleanupMeetingRoom(true, prevRoom);
     }
-  }, [cleanupMeetingRoom, currentZone, isClockedIn, sendSignal]);
+
+    if (activeMeetingRoomId) {
+      void sendSignal("meeting_join", { roomId: activeMeetingRoomId });
+    }
+  }, [activeMeetingRoomId, cleanupMeetingRoom, isClockedIn, sendSignal]);
 
   // --- Public Actions: 1-on-1 Private Call ---
   const startPrivateCall = useCallback(
@@ -630,8 +670,8 @@ export function useWebRTC({
 
   // --- Public Actions: Meeting Room Multi-User Voice & Screen Share ---
   const joinMeetingAudio = useCallback(async () => {
-    if (currentZoneRef.current !== "meeting_room") {
-      showNotice("請先移動或傳送進入「會議室」區域以解鎖多人語音");
+    if (!activeMeetingRoomIdRef.current) {
+      showNotice("請先進入會議室以解鎖多人語音");
       return;
     }
     if (activePrivateCallRef.current) {
@@ -643,14 +683,14 @@ export function useWebRTC({
       setInMeetingAudio(true);
       setMeetingMuted(false);
 
-      // Add mic track to existing peers & renegotiate
       for (const [peerId, pc] of meetingPcsRef.current.entries()) {
         stream.getTracks().forEach((track) => pc.addTrack(track, stream));
         await sendMeetingOffer(peerId);
       }
 
-      // Broadcast join so others connect
-      await sendSignal("meeting_join", {});
+      await sendSignal("meeting_join", {
+        roomId: activeMeetingRoomIdRef.current,
+      });
     } catch {
       showNotice("無法啟用麥克風，請確認瀏覽器麥克風權限");
     }
@@ -664,12 +704,15 @@ export function useWebRTC({
     setInMeetingAudio(false);
     setMeetingMuted(false);
 
-    // If not sharing screen, clean up peer connections completely
     if (!localScreenStreamRef.current) {
       meetingPcsRef.current.forEach((pc) => pc.close());
       meetingPcsRef.current.clear();
       setMeetingRemoteAudioStreams({});
-      void sendSignal("meeting_leave", {});
+      if (activeMeetingRoomIdRef.current) {
+        void sendSignal("meeting_leave", {
+          roomId: activeMeetingRoomIdRef.current,
+        });
+      }
     }
   }, [sendSignal]);
 
@@ -690,13 +733,17 @@ export function useWebRTC({
       localScreenStreamRef.current = null;
     }
     setLocalScreenStream(null);
-    await sendSignal("meeting_screen_stopped", {});
+    if (activeMeetingRoomIdRef.current) {
+      await sendSignal("meeting_screen_stopped", {
+        roomId: activeMeetingRoomIdRef.current,
+      });
+    }
   }, [sendSignal]);
 
   const startScreenShare = useCallback(
     async (meetingRoomMemberIds: string[]) => {
-      if (currentZoneRef.current !== "meeting_room") {
-        showNotice("僅在「會議室」內可使用虛擬投影幕分享螢幕");
+      if (!activeMeetingRoomIdRef.current) {
+        showNotice("僅在會議室內可使用虛擬投影幕分享螢幕");
         return;
       }
       try {

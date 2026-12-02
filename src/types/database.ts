@@ -3,20 +3,21 @@ export type MemberStatus = "pending" | "active" | "removed";
 export type AttendanceAction = "clock_in" | "clock_out";
 export type ChannelType = "direct" | "group";
 export type MessageType = "text" | "image" | "video" | "file" | "audio";
-export type OfficeZone = "desk" | "lounge" | "meeting_room" | "hallway";
+export type OfficeZone = "desk" | "owner_office" | "lounge" | "meeting_room" | "hallway";
 export type PresenceStatus = "online" | "dnd" | "away" | "in_meeting";
 
-export type SeatId =
-  | "SEAT-01"
-  | "SEAT-02"
-  | "SEAT-03"
-  | "SEAT-04"
-  | "SEAT-05"
-  | "SEAT-06"
-  | "SEAT-07"
-  | "SEAT-08"
-  | "SEAT-09"
-  | "SEAT-10";
+// Dynamic seat IDs supporting scalable office capacity (e.g. SEAT-01 .. SEAT-30+)
+export type SeatId = string;
+
+export interface MeetingRoom {
+  id: string;
+  workspace_id: string;
+  name: string;
+  created_by: string | null;
+  is_active: boolean;
+  created_at: string;
+  closed_at: string | null;
+}
 
 export interface Profile {
   id: string;
@@ -34,6 +35,7 @@ export interface Workspace {
   invite_code: string;
   created_by: string;
   max_seats: number;
+  max_capacity?: number;
   poster_url?: string | null;
   whiteboard_text?: string;
   created_at: string;
@@ -49,6 +51,7 @@ export interface WorkspaceMember {
   seat_id: SeatId | null;
   manager_id: string | null;
   display_name: string;
+  department?: string;
   job_title?: string;
   outfit_color?: string;
   sticky_note: string;
@@ -150,11 +153,13 @@ export interface PresenceUserState {
   avatarColor: string;
   outfitColor: string;
   jobTitle: string;
+  department: string;
   role: MemberRole;
   seatId: SeatId | null;
   x: number;
   z: number;
   zone: OfficeZone;
+  activeMeetingRoomId: string | null;
   status: PresenceStatus;
   statusNote: string;
   isDnd: boolean;

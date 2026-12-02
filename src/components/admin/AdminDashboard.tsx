@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { ALL_SEAT_IDS } from "@/lib/office-layout";
+import { getSeatIdsForCapacity } from "@/lib/office-layout";
 import {
   formatDateTime,
   formatMemberDisplayName,
@@ -38,6 +38,7 @@ import {
   RefreshCw,
   Save,
   Shield,
+  SlidersHorizontal,
   Trash2,
   Upload,
   UserCheck,
@@ -45,6 +46,19 @@ import {
   Users,
   XCircle,
 } from "lucide-react";
+
+const CAPACITY_PRESETS = [5, 10, 20, 30] as const;
+
+const DEPARTMENT_PRESETS = [
+  "綜合部",
+  "工程部",
+  "產品部",
+  "設計部",
+  "行銷部",
+  "業務部",
+  "營運部",
+  "財務行政部",
+];
 
 interface AdminDashboardProps {
   workspace: Workspace;
@@ -74,7 +88,14 @@ export function AdminDashboard({
   const [confirmRemoveTarget, setConfirmRemoveTarget] =
     useState<WorkspaceMember | null>(null);
 
-  // Editable custom job_title drafts keyed by member.id
+  // Dynamic office max_capacity state
+  const initialCap = workspace.max_capacity ?? workspace.max_seats ?? 10;
+  const [workspaceCapacity, setWorkspaceCapacity] =
+    useState<number>(initialCap);
+  const [capacityDraft, setCapacityDraft] = useState<number>(initialCap);
+  const [updatingCapacity, setUpdatingCapacity] = useState(false);
+
+  // Editable custom job_title & department drafts keyed by member.id
   const [jobTitleDrafts, setJobTitleDrafts] = useState<Record<string, string>>(
     () => {
       const initial: Record<string, string> = {};
@@ -84,6 +105,15 @@ export function AdminDashboard({
       return initial;
     }
   );
+  const [departmentDrafts, setDepartmentDrafts] = useState<
+    Record<string, string>
+  >(() => {
+    const initial: Record<string, string> = {};
+    initialMembers.forEach((m) => {
+      initial[m.id] = m.department?.trim() || "綜合部";
+    });
+    return initial;
+  });
 
   // North Wall Poster & Whiteboard state
   const [posterUrl, setPosterUrl] = useState<string>(
@@ -130,10 +160,19 @@ export function AdminDashboard({
         });
         return next;
       });
+      setDepartmentDrafts((prev) => {
+        const next = { ...prev };
+        list.forEach((m) => {
+          if (next[m.id] === undefined) {
+            next[m.id] = m.department?.trim() || "綜合部";
+          }
+        });
+        return next;
+      });
     }
   }, [supabase, workspace.id]);
 
-  // Live Realtime updates on workspace_members
+  // Live Realtime updates on workspace_members & workspaces (max_capacity)
   useEffect(() => {
     const channel = supabase
       .channel(`admin-members-${workspace.id}`)
@@ -149,12 +188,34 @@ export function AdminDashboard({
           void reloadMembers();
         }
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "workspaces",
+          filter: `id=eq.${workspace.id}`,
+        },
+        (payload) => {
+          const nextWs = payload.new as Partial<Workspace> | undefined;
+          const cap = nextWs?.max_capacity ?? nextWs?.max_seats;
+          if (typeof cap === "number" && cap >= 1) {
+            setWorkspaceCapacity(cap);
+            setCapacityDraft(cap);
+          }
+        }
+      )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
   }, [reloadMembers, supabase, workspace.id]);
+
+  const seatIds = useMemo(
+    () => getSeatIdsForCapacity(workspaceCapacity),
+    [workspaceCapacity]
+  );
 
   const pendingMembers = useMemo(
     () => members.filter((m) => m.status === "pending"),
@@ -271,32 +332,94 @@ export function AdminDashboard({
     }
   }
 
+  async function handleUpdateCapacity(nextCapacity: number) {
+    const clamped = Math.max(1, Math.min(100, Math.floor(nextCapacity)));
+    if (Number.isNaN(clamped)) return;
+    setUpdatingCapacity(true);
+    try {
+      const { data, error } = await supabase.rpc("update_workspace_capacity", {
+        p_workspace_id: workspace.id,
+        p_new_capacity: clamped,
+      });
+      if (error) throw error;
+
+      const res = data as {
+        old_capacity?: number;
+        new_capacity?: number;
+        reassigned_count?: number;
+        moved_to_lounge_count?: number;
+      } | null;
+
+      const appliedCap = res?.new_capacity ?? clamped;
+      setWorkspaceCapacity(appliedCap);
+      setCapacityDraft(appliedCap);
+      await reloadMembers();
+
+      const reassigned = res?.reassigned_count ?? 0;
+      const movedLounge = res?.moved_to_lounge_count ?? 0;
+      if (reassigned > 0 || movedLounge > 0) {
+        const parts: string[] = [];
+        if (reassigned > 0) parts.push(`已自動遞補空位 ${reassigned} 人`);
+        if (movedLounge > 0)
+          parts.push(`超出上限移至共享流動工位區 ${movedLounge} 人`);
+        flashBanner(
+          "success",
+          `已調整辦公室人數規模為 ${appliedCap} 人（SEAT-01 ~ SEAT-${String(appliedCap).padStart(2, "0")}），縮編自動處理完成：${parts.join("、")}。`
+        );
+      } else {
+        flashBanner(
+          "success",
+          `已調整辦公室人數規模為 ${appliedCap} 人（SEAT-01 ~ SEAT-${String(appliedCap).padStart(2, "0")}），3D 辦公室空間將即時更新！`
+        );
+      }
+    } catch (err) {
+      flashBanner("error", formatSupabaseError(err, "更新辦公室人數規模失敗"));
+    } finally {
+      setUpdatingCapacity(false);
+    }
+  }
+
   async function handleOrgProfileChange(
     member: WorkspaceMember,
     newRole: MemberRole,
     newManagerId: string | null,
-    newJobTitle?: string
+    newJobTitle?: string,
+    newDepartment?: string
   ) {
     setBusyId(member.id);
     try {
+      const resolvedDept =
+        (newDepartment !== undefined
+          ? newDepartment
+          : member.department ?? "綜合部"
+        ).trim() || "綜合部";
+      const resolvedTitle =
+        newJobTitle !== undefined ? newJobTitle.trim() : member.job_title ?? "";
+
       const { error } = await supabase.rpc("update_member_org_profile", {
         p_member_id: member.id,
         p_role: newRole,
         p_manager_id: newRole === "owner" ? null : newManagerId,
-        p_job_title:
-          newJobTitle !== undefined ? newJobTitle.trim() : member.job_title ?? "",
+        p_job_title: resolvedTitle,
+        p_department: resolvedDept,
       });
       if (error) throw error;
       await reloadMembers();
       if (newJobTitle !== undefined) {
         setJobTitleDrafts((prev) => ({
           ...prev,
-          [member.id]: newJobTitle.trim(),
+          [member.id]: resolvedTitle,
+        }));
+      }
+      if (newDepartment !== undefined) {
+        setDepartmentDrafts((prev) => ({
+          ...prev,
+          [member.id]: resolvedDept,
         }));
       }
       flashBanner(
         "success",
-        `已更新「${member.display_name}」的職位、職稱與從屬關係。`
+        `已更新「${member.display_name}」的部門、職稱、職位與從屬關係。`
       );
     } catch (err) {
       flashBanner("error", formatSupabaseError(err, "更新組織設定失敗"));
@@ -807,16 +930,101 @@ export function AdminDashboard({
               )}
             </section>
 
-            {/* Section 3: 10 Dedicated Seat Anchors + Shared Lounge Interactive Map */}
+            {/* Section 2.5: Dynamic Office Capacity Management (max_capacity + Downsizing Auto-Reassignment) */}
+            <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+                    <SlidersHorizontal className="h-5 w-5 text-cyan-400" />
+                    辦公室人數規模設定（目前上限：{workspaceCapacity} 人）
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                    自由擴增或縮減 3D 辦公室專屬座位總數（SEAT-01 ~ SEAT-
+                    {String(workspaceCapacity).padStart(2, "0")}
+                    ）。若向下縮編人數，系統會自動將原座位超出上限的員工依序遞補至現有空位；超出總數者將自動移至共享流動工位區。
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {CAPACITY_PRESETS.map((cap) => {
+                    const isCurrent = workspaceCapacity === cap;
+                    const isSelected = capacityDraft === cap;
+                    return (
+                      <button
+                        key={cap}
+                        type="button"
+                        disabled={updatingCapacity}
+                        onClick={() => setCapacityDraft(cap)}
+                        className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                          isSelected
+                            ? "border-cyan-400 bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/40"
+                            : isCurrent
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                            : "border-slate-700 bg-slate-950/80 text-slate-300 hover:border-slate-600 hover:text-white"
+                        }`}
+                      >
+                        {cap} 人{isCurrent ? "（目前）" : ""}
+                      </button>
+                    );
+                  })}
+
+                  <div className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5">
+                    <span className="text-[11px] text-slate-400">自訂</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      disabled={updatingCapacity}
+                      value={capacityDraft}
+                      onChange={(e) => {
+                        const val = Number.parseInt(e.target.value, 10);
+                        if (!Number.isNaN(val)) {
+                          setCapacityDraft(Math.max(1, Math.min(100, val)));
+                        }
+                      }}
+                      className="w-14 bg-transparent text-center font-mono text-xs font-bold text-white focus:outline-none"
+                    />
+                    <span className="text-[11px] text-slate-400">人</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={
+                      updatingCapacity || capacityDraft === workspaceCapacity
+                    }
+                    onClick={() => void handleUpdateCapacity(capacityDraft)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {updatingCapacity ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    <span>套用規模變更</span>
+                  </button>
+                </div>
+              </div>
+
+              {capacityDraft < workspaceCapacity && (
+                <div className="mt-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                  提醒：您正準備將辦公室由 {workspaceCapacity} 人縮編為{" "}
+                  {capacityDraft} 人。按下「套用規模變更」後，原本座位編號大於
+                  SEAT-{String(capacityDraft).padStart(2, "0")}{" "}
+                  的同仁將自動依序遞補空位或移入共享流動工位區。
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: Dynamic Dedicated Seat Anchors + Shared Lounge Interactive Map */}
             <section className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="flex items-center gap-2 text-lg font-bold text-white">
                     <ArrowLeftRight className="h-5 w-5 text-indigo-400" />
-                    動態座位圖（10 個專屬座位錨點 + 共享流動工位區）
+                    動態座位圖（{workspaceCapacity} 個專屬座位錨點 + 共享流動工位區）
                   </h2>
                   <p className="mt-1 text-xs text-slate-400">
-                    點擊任意在座員工可啟動「快速對調／移動」，再點擊目標座位（空位直接移動，有人則自動對調）或點選流動工位區釋出座位。
+                    點擊任意在座員工可啟動「快速對調／移動」，再點擊目標座位（空位直接移動，有人則自動對調）或點選流動工位區釋出座位。3D 空間會依照下方員工所屬「部門」自動分區排列。
                   </p>
                 </div>
                 {swapSourceMember && (
@@ -838,7 +1046,7 @@ export function AdminDashboard({
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                {ALL_SEAT_IDS.map((seatId) => {
+                {seatIds.map((seatId) => {
                   const occupant = seatOccupantMap.get(seatId);
                   const isSelectedSource =
                     occupant && occupant.id === swapSourceMemberId;
@@ -890,13 +1098,18 @@ export function AdminDashboard({
                           <div className="truncate text-sm font-semibold text-white">
                             {occupant.display_name}
                           </div>
-                          <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                            {occupant.job_title?.trim() ||
-                              formatRoleLabel(occupant.role)}
-                            {canDropHere && (
-                              <span className="ml-1.5 text-cyan-300">
-                                · 點擊對調
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 truncate text-[11px] text-slate-400">
+                            {occupant.role !== "owner" && (
+                              <span className="rounded bg-teal-500/15 px-1.5 py-0.5 text-[10px] text-teal-300">
+                                {occupant.department?.trim() || "綜合部"}
                               </span>
+                            )}
+                            <span className="truncate">
+                              {occupant.job_title?.trim() ||
+                                formatRoleLabel(occupant.role)}
+                            </span>
+                            {canDropHere && (
+                              <span className="text-cyan-300">· 點擊對調</span>
                             )}
                           </div>
                         </div>
@@ -997,11 +1210,18 @@ export function AdminDashboard({
                 </button>
               </div>
 
+              <datalist id="vo-department-presets">
+                {DEPARTMENT_PRESETS.map((dept) => (
+                  <option key={dept} value={dept} />
+                ))}
+              </datalist>
+
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[960px] text-left text-sm">
+                <table className="w-full min-w-[1120px] text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-800 text-xs text-slate-400">
                       <th className="pb-3 font-medium">員工</th>
+                      <th className="pb-3 font-medium">所屬部門 (3D 排位)</th>
                       <th className="pb-3 font-medium">自訂職稱 (job_title)</th>
                       <th className="pb-3 font-medium">系統權限角色</th>
                       <th className="pb-3 font-medium">直屬主管（防循環）</th>
@@ -1015,6 +1235,11 @@ export function AdminDashboard({
                       const draftTitle = jobTitleDrafts[m.id] ?? m.job_title ?? "";
                       const titleDirty =
                         draftTitle.trim() !== (m.job_title ?? "").trim();
+                      const draftDept =
+                        departmentDrafts[m.id] ?? m.department?.trim() ?? "綜合部";
+                      const deptDirty =
+                        (draftDept.trim() || "綜合部") !==
+                        (m.department?.trim() || "綜合部");
                       const descendants = getDescendantIds(m.id, activeMembers);
                       const eligibleManagers = activeMembers.filter(
                         (cand) => cand.id !== m.id && !descendants.has(cand.id)
@@ -1044,6 +1269,51 @@ export function AdminDashboard({
                                 </div>
                               </div>
                             </div>
+                          </td>
+
+                          {/* Department Editor (drives dynamic 3D department column layout) */}
+                          <td className="py-3.5 pr-4">
+                            {m.role === "owner" ? (
+                              <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300">
+                                <Crown className="h-3 w-3" />
+                                老闆獨立辦公室
+                              </span>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  list="vo-department-presets"
+                                  maxLength={24}
+                                  value={draftDept}
+                                  onChange={(e) =>
+                                    setDepartmentDrafts((prev) => ({
+                                      ...prev,
+                                      [m.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="綜合部"
+                                  className="w-28 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-teal-500 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!deptDirty || busyId === m.id}
+                                  onClick={() =>
+                                    void handleOrgProfileChange(
+                                      m,
+                                      m.role,
+                                      m.manager_id,
+                                      undefined,
+                                      draftDept
+                                    )
+                                  }
+                                  title="儲存部門（即時同步 3D 部門列排位）"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-35"
+                                >
+                                  <Save className="h-3 w-3" />
+                                  存
+                                </button>
+                              </div>
+                            )}
                           </td>
 
                           {/* Custom Job Title Editor */}
@@ -1151,7 +1421,7 @@ export function AdminDashboard({
                               className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
                             >
                               <option value="">共享流動工位區 (Lounge)</option>
-                              {ALL_SEAT_IDS.map((sid) => {
+                              {seatIds.map((sid) => {
                                 const occ = seatOccupantMap.get(sid);
                                 const label =
                                   occ && occ.id !== m.id

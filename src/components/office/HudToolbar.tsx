@@ -11,13 +11,11 @@ import {
   Coffee,
   Crown,
   History,
-  Leaf,
   LogOut,
   Monitor,
   Presentation,
   Shirt,
   Smartphone,
-  Sparkles,
   X,
 } from "lucide-react";
 
@@ -32,12 +30,12 @@ const STATUS_PRESETS = [
 interface HudToolbarProps {
   currentMember: WorkspaceMember;
   currentZone: OfficeZone;
-  powerSaver: boolean;
-  onTogglePowerSaver: () => void;
+  inMeetingRoom: boolean;
   isDnd: boolean;
   statusNote: string;
   onUpdateStatus: (note: string, dnd: boolean) => Promise<void>;
-  onTeleport: (target: "seat" | "lounge" | "meeting_room") => void;
+  onTeleport: (target: "seat" | "lounge") => void;
+  onOpenMeetingLobby: () => void;
   onOpenMyDesk: () => void;
   onOpenWardrobe: () => void;
   onClockOut: () => void;
@@ -50,12 +48,12 @@ interface HudToolbarProps {
 export function HudToolbar({
   currentMember,
   currentZone,
-  powerSaver,
-  onTogglePowerSaver,
+  inMeetingRoom,
   isDnd,
   statusNote,
   onUpdateStatus,
   onTeleport,
+  onOpenMeetingLobby,
   onOpenMyDesk,
   onOpenWardrobe,
   onClockOut,
@@ -192,25 +190,32 @@ export function HudToolbar({
           </button>
         </div>
 
-        {/* Group 2: Quick Teleport */}
+        {/* Group 2: Quick Teleport & Meeting Room Lobby */}
         <div className="flex items-center gap-1 border-r border-slate-800 pr-2">
           <button
             type="button"
             onClick={() => onTeleport("seat")}
             title={
-              currentMember.seat_id
+              currentMember.role === "owner"
+                ? "瞬移回老闆獨立辦公室"
+                : currentMember.seat_id
                 ? `瞬移回專屬座位 ${currentMember.seat_id}`
                 : "尚無專屬座位，瞬移至流動工位"
             }
             className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-medium transition ${
-              currentZone === "desk"
+              !inMeetingRoom &&
+              (currentZone === "desk" || currentZone === "owner_office")
                 ? "bg-indigo-600 text-white"
                 : "text-slate-300 hover:bg-slate-800"
             }`}
           >
             <Armchair className="h-4 w-4" />
             <span className="hidden md:inline">
-              {currentMember.seat_id ? "我的座位" : "座位"}
+              {currentMember.role === "owner"
+                ? "老闆辦公室"
+                : currentMember.seat_id
+                ? "我的座位"
+                : "座位"}
             </span>
           </button>
 
@@ -219,7 +224,7 @@ export function HudToolbar({
             onClick={() => onTeleport("lounge")}
             title="瞬移至共享流動工位區"
             className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-medium transition ${
-              currentZone === "lounge"
+              !inMeetingRoom && currentZone === "lounge"
                 ? "bg-teal-600 text-white"
                 : "text-slate-300 hover:bg-slate-800"
             }`}
@@ -230,16 +235,16 @@ export function HudToolbar({
 
           <button
             type="button"
-            onClick={() => onTeleport("meeting_room")}
-            title="瞬移至會議室（解鎖多人語音與虛擬投影幕）"
+            onClick={onOpenMeetingLobby}
+            title="開啟會議室大廳（建立或加入獨立 3D 會議室）"
             className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-medium transition ${
-              currentZone === "meeting_room"
+              inMeetingRoom
                 ? "bg-cyan-600 text-white"
                 : "text-slate-300 hover:bg-slate-800"
             }`}
           >
             <Presentation className="h-4 w-4" />
-            <span className="hidden md:inline">會議室</span>
+            <span className="hidden md:inline">會議室大廳</span>
           </button>
         </div>
 
@@ -286,31 +291,7 @@ export function HudToolbar({
           <span className="hidden lg:inline">更衣室</span>
         </button>
 
-        {/* Group 5: One-Click Power Saver / UI-Only Toggle */}
-        <button
-          type="button"
-          onClick={onTogglePowerSaver}
-          title="切換 3D 空間 / 省電純介面模式（關閉 3D 渲染降低耗電）"
-          className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-semibold transition ${
-            powerSaver
-              ? "bg-emerald-600 text-white"
-              : "bg-slate-800/90 text-slate-200 hover:bg-slate-700"
-          }`}
-        >
-          {powerSaver ? (
-            <>
-              <Sparkles className="h-4 w-4" />
-              <span className="hidden sm:inline">開啟 3D</span>
-            </>
-          ) : (
-            <>
-              <Leaf className="h-4 w-4 text-emerald-400" />
-              <span className="hidden sm:inline">省電模式</span>
-            </>
-          )}
-        </button>
-
-        {/* Group 6: Virtual Phone Chat Button with Unread Red Dot Badge */}
+        {/* Group 5: Virtual Phone Chat Button with Unread Red Dot Badge */}
         <button
           type="button"
           onClick={onToggleChat}

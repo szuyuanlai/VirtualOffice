@@ -134,6 +134,11 @@ function OrgNodeBranch({
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1">
               <RolePill role={member.role} />
+              {member.role !== "owner" && (
+                <span className="truncate rounded-md bg-teal-500/15 px-1.5 py-0.5 text-[10px] font-medium text-teal-300">
+                  {member.department?.trim() || "綜合部"}
+                </span>
+              )}
               {member.job_title?.trim() && (
                 <span className="truncate rounded-md bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
                   {member.job_title}

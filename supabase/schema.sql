@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS public.workspaces (
   invite_code TEXT NOT NULL UNIQUE,
   created_by UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   max_seats INT NOT NULL DEFAULT 10,
+  max_capacity INT NOT NULL DEFAULT 10 CHECK (max_capacity BETWEEN 1 AND 100),
   poster_url TEXT,
   whiteboard_text TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -75,7 +76,7 @@ CREATE TABLE IF NOT EXISTS public.workspace_secrets (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 2.4 Workspace Members (with 10 dedicated seats + NULL for shared Lounge)
+-- 2.4 Workspace Members (with dynamic dedicated seats + NULL for shared Lounge)
 CREATE TABLE IF NOT EXISTS public.workspace_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   workspace_id UUID NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
@@ -83,13 +84,11 @@ CREATE TABLE IF NOT EXISTS public.workspace_members (
   role public.member_role NOT NULL DEFAULT 'member',
   status public.member_status NOT NULL DEFAULT 'pending',
   seat_id TEXT CHECK (
-    seat_id IS NULL OR seat_id IN (
-      'SEAT-01', 'SEAT-02', 'SEAT-03', 'SEAT-04', 'SEAT-05',
-      'SEAT-06', 'SEAT-07', 'SEAT-08', 'SEAT-09', 'SEAT-10'
-    )
+    seat_id IS NULL OR seat_id ~ '^SEAT-[0-9]{2,3}$'
   ),
   manager_id UUID REFERENCES public.workspace_members(id) ON DELETE SET NULL,
   display_name TEXT NOT NULL DEFAULT '新成員',
+  department TEXT NOT NULL DEFAULT '綜合部',
   job_title TEXT NOT NULL DEFAULT '',
   outfit_color TEXT NOT NULL DEFAULT '#3b82f6',
   sticky_note TEXT NOT NULL DEFAULT '',
@@ -230,6 +229,22 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel_created
 CREATE INDEX IF NOT EXISTS idx_messages_workspace_created
   ON public.messages (workspace_id, created_at DESC);
 
+-- 2.12 Independent 3D Meeting Rooms (multi-room lobby + auto-close when empty)
+CREATE TABLE IF NOT EXISTS public.meeting_rooms (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id UUID NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 80),
+  created_by UUID REFERENCES public.workspace_members(id) ON DELETE SET NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  closed_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_meeting_rooms_workspace_active
+  ON public.meeting_rooms (workspace_id, is_active, created_at ASC);
+
+ALTER TABLE public.meeting_rooms REPLICA IDENTITY FULL;
+
 -- ----------------------------------------------------------------------------
 -- 3. Automatic Triggers (Updated At, Auth Profile Sync, Self-Update Guard)
 -- ----------------------------------------------------------------------------
@@ -338,9 +353,10 @@ BEGIN
        OR NEW.seat_id IS DISTINCT FROM OLD.seat_id
        OR NEW.manager_id IS DISTINCT FROM OLD.manager_id
        OR NEW.job_title IS DISTINCT FROM OLD.job_title
+       OR NEW.department IS DISTINCT FROM OLD.department
        OR NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
        OR NEW.user_id IS DISTINCT FROM OLD.user_id THEN
-      RAISE EXCEPTION '權限不足：僅老闆可變更職位、自訂職稱、狀態、座位或直屬主管';
+      RAISE EXCEPTION '權限不足：僅老闆可變更職位、部門、自訂職稱、狀態、座位或直屬主管';
     END IF;
   END IF;
 
@@ -516,7 +532,8 @@ $$;
 -- 5.1 Create Workspace (Creator becomes Owner on SEAT-01 + default # 公司大廳 channel)
 CREATE OR REPLACE FUNCTION public.create_workspace(
   p_name TEXT,
-  p_join_password TEXT DEFAULT NULL
+  p_join_password TEXT DEFAULT NULL,
+  p_max_capacity INT DEFAULT 10
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -532,6 +549,7 @@ DECLARE
   v_invite_code TEXT;
   v_password TEXT;
   v_display_name TEXT;
+  v_capacity INT;
   v_attempts INT := 0;
 BEGIN
   IF v_uid IS NULL THEN
@@ -541,6 +559,8 @@ BEGIN
   IF p_name IS NULL OR char_length(trim(p_name)) < 1 THEN
     RAISE EXCEPTION '請輸入公司名稱';
   END IF;
+
+  v_capacity := LEAST(100, GREATEST(1, COALESCE(p_max_capacity, 10)));
 
   -- Ensure profile exists even if auth user pre-dated trigger or Google OAuth metadata varied
   INSERT INTO public.profiles (id, email, full_name, avatar_url, avatar_color)
@@ -588,19 +608,19 @@ BEGIN
 
   v_password := COALESCE(NULLIF(trim(p_join_password), ''), public.generate_random_token(8));
 
-  INSERT INTO public.workspaces (name, invite_code, created_by)
-  VALUES (trim(p_name), v_invite_code, v_uid)
+  INSERT INTO public.workspaces (name, invite_code, created_by, max_seats, max_capacity)
+  VALUES (trim(p_name), v_invite_code, v_uid, v_capacity, v_capacity)
   RETURNING * INTO v_workspace;
 
   INSERT INTO public.workspace_secrets (workspace_id, join_password)
   VALUES (v_workspace.id, v_password);
 
   INSERT INTO public.workspace_members (
-    workspace_id, user_id, role, status, seat_id, display_name,
+    workspace_id, user_id, role, status, seat_id, department, display_name,
     status_note, is_clocked_in, approved_at
   )
   VALUES (
-    v_workspace.id, v_uid, 'owner', 'active', 'SEAT-01', v_display_name,
+    v_workspace.id, v_uid, 'owner', 'active', 'SEAT-01', '經營管理層', v_display_name,
     '在線工作中', TRUE, NOW()
   )
   RETURNING * INTO v_member;
@@ -622,6 +642,7 @@ BEGIN
     'workspace_name', v_workspace.name,
     'invite_code', v_workspace.invite_code,
     'join_password', v_password,
+    'max_capacity', v_workspace.max_capacity,
     'member_id', v_member.id
   );
 END;
@@ -857,7 +878,7 @@ BEGIN
 END;
 $$;
 
--- 5.6 Assign or Atomically Swap Seat (Owner Only)
+-- 5.6 Assign or Atomically Swap Seat (Owner Only, validated against dynamic max_capacity)
 CREATE OR REPLACE FUNCTION public.assign_or_swap_seat(
   p_member_id UUID,
   p_target_seat_id TEXT DEFAULT NULL
@@ -870,6 +891,8 @@ AS $$
 DECLARE
   v_member public.workspace_members%ROWTYPE;
   v_occupant public.workspace_members%ROWTYPE;
+  v_capacity INT;
+  v_seat_num INT;
   v_old_seat TEXT;
 BEGIN
   SELECT * INTO v_member
@@ -884,11 +907,20 @@ BEGIN
     RAISE EXCEPTION '僅公司老闆可指派或對調座位';
   END IF;
 
-  IF p_target_seat_id IS NOT NULL AND p_target_seat_id NOT IN (
-    'SEAT-01', 'SEAT-02', 'SEAT-03', 'SEAT-04', 'SEAT-05',
-    'SEAT-06', 'SEAT-07', 'SEAT-08', 'SEAT-09', 'SEAT-10'
-  ) THEN
-    RAISE EXCEPTION '無效的座位編號';
+  SELECT max_capacity INTO v_capacity
+  FROM public.workspaces
+  WHERE id = v_member.workspace_id;
+
+  v_capacity := COALESCE(v_capacity, 10);
+
+  IF p_target_seat_id IS NOT NULL THEN
+    IF p_target_seat_id !~ '^SEAT-[0-9]{2,3}$' THEN
+      RAISE EXCEPTION '無效的座位編號格式';
+    END IF;
+    v_seat_num := substring(p_target_seat_id from '^SEAT-([0-9]+)$')::int;
+    IF v_seat_num < 1 OR v_seat_num > v_capacity THEN
+      RAISE EXCEPTION '座位編號超出目前辦公室人數規模（上限 % 席）', v_capacity;
+    END IF;
   END IF;
 
   v_old_seat := v_member.seat_id;
@@ -940,12 +972,93 @@ BEGIN
 END;
 $$;
 
--- 5.7 Update Role, Custom Job Title & Direct Manager with Cycle Guard (Owner Only)
+-- 5.6b Update Workspace Capacity with Automatic Downsizing Reassignment / Lounge Overflow
+CREATE OR REPLACE FUNCTION public.update_workspace_capacity(
+  p_workspace_id UUID,
+  p_new_capacity INT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clean_cap INT;
+  v_displaced RECORD;
+  v_i INT;
+  v_candidate_seat TEXT;
+  v_free_seat TEXT;
+  v_reassigned INT := 0;
+  v_to_lounge INT := 0;
+BEGIN
+  IF NOT public.is_workspace_owner(p_workspace_id) THEN
+    RAISE EXCEPTION '僅公司老闆可調整辦公室人數規模';
+  END IF;
+
+  IF p_new_capacity IS NULL OR p_new_capacity < 1 OR p_new_capacity > 100 THEN
+    RAISE EXCEPTION '辦公室人數規模須介於 1 至 100 人之間';
+  END IF;
+
+  v_clean_cap := p_new_capacity;
+
+  UPDATE public.workspaces
+  SET max_capacity = v_clean_cap,
+      max_seats = v_clean_cap
+  WHERE id = p_workspace_id;
+
+  FOR v_displaced IN
+    SELECT id, seat_id,
+           substring(seat_id from '^SEAT-([0-9]+)$')::int AS seat_num
+    FROM public.workspace_members
+    WHERE workspace_id = p_workspace_id
+      AND status = 'active'
+      AND seat_id IS NOT NULL
+      AND substring(seat_id from '^SEAT-([0-9]+)$')::int > v_clean_cap
+    ORDER BY seat_num ASC
+  LOOP
+    UPDATE public.workspace_members
+    SET seat_id = NULL
+    WHERE id = v_displaced.id;
+
+    v_free_seat := NULL;
+    FOR v_i IN 1..v_clean_cap LOOP
+      v_candidate_seat := 'SEAT-' || lpad(v_i::text, 2, '0');
+      IF NOT EXISTS (
+        SELECT 1 FROM public.workspace_members
+        WHERE workspace_id = p_workspace_id
+          AND status = 'active'
+          AND seat_id = v_candidate_seat
+      ) THEN
+        v_free_seat := v_candidate_seat;
+        EXIT;
+      END IF;
+    END LOOP;
+
+    IF v_free_seat IS NOT NULL THEN
+      UPDATE public.workspace_members
+      SET seat_id = v_free_seat
+      WHERE id = v_displaced.id;
+      v_reassigned := v_reassigned + 1;
+    ELSE
+      v_to_lounge := v_to_lounge + 1;
+    END IF;
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'new_capacity', v_clean_cap,
+    'reassigned_count', v_reassigned,
+    'moved_to_lounge_count', v_to_lounge
+  );
+END;
+$$;
+
+-- 5.7 Update Role, Department, Custom Job Title & Direct Manager with Cycle Guard (Owner Only)
 CREATE OR REPLACE FUNCTION public.update_member_org_profile(
   p_member_id UUID,
   p_role public.member_role,
   p_manager_id UUID DEFAULT NULL,
-  p_job_title TEXT DEFAULT NULL
+  p_job_title TEXT DEFAULT NULL,
+  p_department TEXT DEFAULT NULL
 )
 RETURNS VOID
 LANGUAGE plpgsql
@@ -967,7 +1080,7 @@ BEGIN
   END IF;
 
   IF NOT public.is_workspace_owner(v_target.workspace_id) THEN
-    RAISE EXCEPTION '僅公司老闆可調整職位、職稱與直屬主管';
+    RAISE EXCEPTION '僅公司老闆可調整職位、部門、職稱與直屬主管';
   END IF;
 
   IF v_target.role = 'owner' AND p_role <> 'owner' THEN
@@ -1007,7 +1120,8 @@ BEGIN
   UPDATE public.workspace_members
   SET role = p_role,
       manager_id = v_clean_manager_id,
-      job_title = COALESCE(trim(p_job_title), job_title)
+      job_title = COALESCE(trim(p_job_title), job_title),
+      department = COALESCE(NULLIF(trim(p_department), ''), department)
   WHERE id = p_member_id;
 END;
 $$;
@@ -1023,7 +1137,7 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  PERFORM public.update_member_org_profile(p_member_id, p_role, p_manager_id, NULL);
+  PERFORM public.update_member_org_profile(p_member_id, p_role, p_manager_id, NULL, NULL);
 END;
 $$;
 
@@ -1181,6 +1295,7 @@ ALTER TABLE public.attendance_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.channel_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.meeting_rooms ENABLE ROW LEVEL SECURITY;
 
 -- 6.1 profiles
 DROP POLICY IF EXISTS "profiles_select_authenticated" ON public.profiles;
@@ -1369,6 +1484,23 @@ CREATE POLICY "messages_insert_channel_member"
     AND sender_member_id = public.get_my_member_id(workspace_id)
   );
 
+-- 6.12 meeting_rooms
+DROP POLICY IF EXISTS "meeting_rooms_select_member" ON public.meeting_rooms;
+CREATE POLICY "meeting_rooms_select_member"
+  ON public.meeting_rooms FOR SELECT TO authenticated
+  USING (public.is_active_member(workspace_id));
+
+DROP POLICY IF EXISTS "meeting_rooms_insert_member" ON public.meeting_rooms;
+CREATE POLICY "meeting_rooms_insert_member"
+  ON public.meeting_rooms FOR INSERT TO authenticated
+  WITH CHECK (public.is_active_member(workspace_id));
+
+DROP POLICY IF EXISTS "meeting_rooms_update_member" ON public.meeting_rooms;
+CREATE POLICY "meeting_rooms_update_member"
+  ON public.meeting_rooms FOR UPDATE TO authenticated
+  USING (public.is_active_member(workspace_id))
+  WITH CHECK (public.is_active_member(workspace_id));
+
 -- ----------------------------------------------------------------------------
 -- 7. Supabase Realtime Publication
 -- ----------------------------------------------------------------------------
@@ -1381,6 +1513,7 @@ DECLARE
     'channels',
     'channel_members',
     'messages',
+    'meeting_rooms',
     'desk_todos',
     'desk_events',
     'desk_submissions',
@@ -1553,6 +1686,7 @@ GRANT SELECT, INSERT ON public.attendance_logs TO authenticated;
 GRANT SELECT, INSERT ON public.channels TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON public.channel_members TO authenticated;
 GRANT SELECT, INSERT ON public.messages TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.meeting_rooms TO authenticated;
 
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;

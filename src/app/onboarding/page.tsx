@@ -22,7 +22,10 @@ import {
   AlertCircle,
   CheckCircle2,
   PauseCircle,
+  Users,
 } from "lucide-react";
+
+const CAPACITY_PRESETS = [5, 10, 20, 30] as const;
 
 interface CreatedWorkspaceInfo {
   workspace_id: string;
@@ -30,6 +33,7 @@ interface CreatedWorkspaceInfo {
   invite_code: string;
   join_password: string;
   member_id: string;
+  max_capacity?: number;
 }
 
 const JUST_CREATED_STORAGE_KEY = "vo_just_created_workspace";
@@ -46,6 +50,7 @@ export default function OnboardingPage() {
 
   // Create form
   const [companyName, setCompanyName] = useState("");
+  const [maxCapacity, setMaxCapacity] = useState<number>(10);
   const [customJoinPassword, setCustomJoinPassword] = useState("");
   const [creating, setCreating] = useState(false);
   const [createStage, setCreateStage] = useState<string | null>(null);
@@ -256,6 +261,7 @@ export default function OnboardingPage() {
       const { data, error: rpcErr } = await supabase.rpc("create_workspace", {
         p_name: trimmedName,
         p_join_password: customJoinPassword.trim() || null,
+        p_max_capacity: maxCapacity,
       });
       if (rpcErr) throw rpcErr;
 
@@ -590,6 +596,36 @@ export default function OnboardingPage() {
                 </div>
 
                 <div>
+                  <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                    <Users className="h-3.5 w-3.5 text-indigo-400" />
+                    辦公室人數規模（專屬座位上限，日後可於老闆後台隨時調整）
+                  </label>
+                  <div className="grid grid-cols-4 gap-2">
+                    {CAPACITY_PRESETS.map((cap) => {
+                      const active = maxCapacity === cap;
+                      return (
+                        <button
+                          key={cap}
+                          type="button"
+                          disabled={creating}
+                          onClick={() => setMaxCapacity(cap)}
+                          className={`rounded-xl border px-3 py-2.5 text-center transition disabled:opacity-60 ${
+                            active
+                              ? "border-indigo-400 bg-indigo-600/25 text-white ring-1 ring-indigo-400/50"
+                              : "border-slate-700 bg-slate-950/75 text-slate-300 hover:border-slate-600 hover:text-white"
+                          }`}
+                        >
+                          <div className="text-sm font-bold">{cap} 人</div>
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            SEAT-01~{String(cap).padStart(2, "0")}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
                   <label className="mb-1.5 block text-xs font-medium text-slate-300">
                     自訂加入密碼（留空將自動產生高強度密碼）
                   </label>
@@ -607,8 +643,8 @@ export default function OnboardingPage() {
                 </div>
 
                 <p className="rounded-xl border border-slate-800 bg-slate-950/50 px-3.5 py-2.5 text-xs text-slate-400">
-                  辦公室預設包含 10 個專屬座位錨點（SEAT-01 ~ SEAT-10）、1
-                  個共享流動工位區（Lounge）、多人會議室與「# 公司大廳」群組頻道。
+                  將初始化 {maxCapacity} 個專屬座位錨點（SEAT-01 ~ SEAT-
+                  {String(maxCapacity).padStart(2, "0")}）、老闆專屬玻璃獨立辦公室、依部門動態延伸的辦公區、共享流動工位區、獨立 3D 多人會議室與「# 公司大廳」頻道。
                 </p>
 
                 {/* Concrete error banner directly above submit button */}

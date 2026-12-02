@@ -18,6 +18,7 @@ interface UseOfficePresenceParams {
   isClockedIn: boolean;
   position: [number, number];
   zone: OfficeZone;
+  activeMeetingRoomId: string | null;
   isDnd: boolean;
   statusNote: string;
   inMeetingAudio: boolean;
@@ -32,6 +33,7 @@ export function useOfficePresence({
   isClockedIn,
   position,
   zone,
+  activeMeetingRoomId,
   isDnd,
   statusNote,
   inMeetingAudio,
@@ -61,11 +63,13 @@ export function useOfficePresence({
       avatarColor: currentMember.profiles?.avatar_color ?? "#6366f1",
       outfitColor: outfitColor || currentMember.outfit_color || "#3b82f6",
       jobTitle: currentMember.job_title ?? "",
+      department: currentMember.department ?? "綜合部",
       role: currentMember.role,
       seatId: currentMember.seat_id,
       x: Number(position[0].toFixed(2)),
       z: Number(position[1].toFixed(2)),
       zone,
+      activeMeetingRoomId,
       status: computeStatus(),
       statusNote,
       isDnd,
@@ -74,8 +78,10 @@ export function useOfficePresence({
       updatedAt: Date.now(),
     };
   }, [
+    activeMeetingRoomId,
     authAvatarUrl,
     computeStatus,
+    currentMember.department,
     currentMember.display_name,
     currentMember.id,
     currentMember.job_title,

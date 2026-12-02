@@ -17,6 +17,7 @@ import {
 
 interface MeetingRoomPanelProps {
   inMeetingRoom: boolean;
+  roomName?: string;
   meetingRoomPeers: PresenceUserState[];
   inMeetingAudio: boolean;
   meetingMuted: boolean;
@@ -58,6 +59,7 @@ function ProjectionVideo({
 
 export function MeetingRoomPanel({
   inMeetingRoom,
+  roomName,
   meetingRoomPeers,
   inMeetingAudio,
   meetingMuted,
@@ -84,7 +86,7 @@ export function MeetingRoomPanel({
             </div>
             <div>
               <div className="text-xs font-bold text-white">
-                多人會議室已解鎖
+                {roomName ? `${roomName} · 多人語音與投影` : "多人會議室已解鎖"}
               </div>
               <div className="flex items-center gap-1 text-[10px] text-cyan-300">
                 <Users className="h-3 w-3" />
@@ -222,7 +224,10 @@ export function MeetingRoomPanel({
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <Presentation className="h-5 w-5 text-cyan-400" />
-              <span>虛擬投影幕 — {activeProjectionPresenter}</span>
+              <span>
+                {roomName ? `${roomName} 虛擬投影幕` : "虛擬投影幕"} —{" "}
+                {activeProjectionPresenter}
+              </span>
             </div>
             <button
               type="button"

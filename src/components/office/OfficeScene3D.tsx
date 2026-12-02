@@ -5,40 +5,35 @@ import { Canvas, ThreeEvent, useFrame } from "@react-three/fiber";
 import { Html, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import {
-  clampPosition,
-  LOUNGE_BOUNDS,
-  MEETING_ROOM_BOUNDS,
-  SEAT_ANCHORS,
-  type SeatAnchor,
+  clampDynamicPosition,
+  type DepartmentBand,
+  type DynamicDeskPlacement,
+  type DynamicOfficeLayout,
 } from "@/lib/office-layout";
-import { formatRoleLabel, getStatusIndicator } from "@/lib/format";
-import type {
-  MemberRole,
-  PresenceUserState,
-  SeatId,
-  WorkspaceMember,
-} from "@/types/database";
+import { AvatarMesh3D } from "./AvatarMesh3D";
+import type { PresenceUserState, WorkspaceMember } from "@/types/database";
 
 interface OfficeScene3DProps {
+  layout: DynamicOfficeLayout;
   workspaceName: string;
   posterUrl?: string | null;
   whiteboardText?: string;
+  activeMeetingCount: number;
   currentMember: WorkspaceMember;
   myOutfitColor: string;
   activeMembers: WorkspaceMember[];
   myPosition: [number, number];
   teleportSeq: number;
   peers: Record<string, PresenceUserState>;
-  activeProjectionStream: MediaStream | null;
   hideHtmlOverlays: boolean;
   onMovePosition: (nextPos: [number, number]) => void;
   onClickDesk: (member: WorkspaceMember) => void;
   onClickColleague: (member: WorkspaceMember) => void;
-  onClickWardrobe: () => void;
+  onTriggerMeetingDoor: () => void;
 }
 
 /**
- * Generates a crisp fallback brand poster CanvasTexture when the owner hasn't uploaded poster_url yet.
+ * Fallback welcome poster CanvasTexture when poster_url is empty.
  */
 function buildDefaultPosterTexture(workspaceName: string): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
@@ -54,29 +49,21 @@ function buildDefaultPosterTexture(workspaceName: string): THREE.CanvasTexture {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 1024, 520);
 
-    // Subtle geometric accent circles
     ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
     ctx.beginPath();
     ctx.arc(880, 90, 190, 0, Math.PI * 2);
     ctx.fill();
-    ctx.beginPath();
-    ctx.arc(140, 460, 150, 0, Math.PI * 2);
-    ctx.fill();
 
-    // Accent badge
     ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
     ctx.fillRect(72, 74, 240, 44);
     ctx.fillStyle = "#e0e7ff";
     ctx.font = 'bold 22px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
     ctx.fillText("VIRTUAL OFFICE", 96, 104);
 
-    // Company Name
     ctx.fillStyle = "#ffffff";
     ctx.font = 'bold 64px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
-    const title = workspaceName.trim() || "VirtualOffice";
-    ctx.fillText(title.slice(0, 14), 72, 248);
+    ctx.fillText((workspaceName.trim() || "VirtualOffice").slice(0, 14), 72, 248);
 
-    // Subtitle
     ctx.fillStyle = "#cbd5e1";
     ctx.font = '28px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
     ctx.fillText("歡迎來到團隊專屬遠端虛擬辦公室", 72, 316);
@@ -93,8 +80,7 @@ function buildDefaultPosterTexture(workspaceName: string): THREE.CanvasTexture {
 }
 
 /**
- * Dynamically paints Traditional Chinese whiteboard announcements onto an offscreen HTML5 Canvas
- * with proper CJK character-level wrapping to guarantee crisp rendering without missing-glyph boxes.
+ * Dynamic CanvasTexture for Traditional Chinese Office Whiteboard.
  */
 function buildWhiteboardTexture(whiteboardText: string): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
@@ -103,11 +89,9 @@ function buildWhiteboardTexture(whiteboardText: string): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d");
 
   if (ctx) {
-    // Clean matte whiteboard surface
     ctx.fillStyle = "#fcfdfe";
     ctx.fillRect(0, 0, 1024, 540);
 
-    // Faint architectural dot grid
     ctx.fillStyle = "#e2e8f0";
     for (let x = 40; x < 1000; x += 48) {
       for (let y = 110; y < 510; y += 48) {
@@ -115,18 +99,15 @@ function buildWhiteboardTexture(whiteboardText: string): THREE.CanvasTexture {
       }
     }
 
-    // Header bar
     ctx.fillStyle = "#eff6ff";
     ctx.fillRect(0, 0, 1024, 84);
     ctx.fillStyle = "#3b82f6";
     ctx.fillRect(0, 80, 1024, 4);
 
-    // Header title
     ctx.fillStyle = "#1e3a8a";
     ctx.font = 'bold 34px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
     ctx.fillText("公司公告白板", 44, 54);
 
-    // Date pill on right
     ctx.fillStyle = "#64748b";
     ctx.font = '22px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
     ctx.textAlign = "right";
@@ -136,7 +117,7 @@ function buildWhiteboardTexture(whiteboardText: string): THREE.CanvasTexture {
     const rawText = (whiteboardText || "").trim();
     const contentToDraw =
       rawText ||
-      "歡迎來到 VirtualOffice！\n• 老闆可於後台「牆面與公告管理」即時更新白板公告\n• 點擊地板或使用方向鍵 / WASD 移動角色\n• 進入右側會議室可解鎖多人語音與螢幕投影";
+      "歡迎來到 VirtualOffice！\n• 老闆可於後台「牆面與公告管理」即時更新白板公告\n• 點擊地板或使用方向鍵 / WASD 移動角色\n• 走近或點擊右側「會議室大門」即可建立／加入多間獨立會議室";
 
     ctx.fillStyle = rawText ? "#0f172a" : "#475569";
     ctx.font = '30px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
@@ -147,15 +128,12 @@ function buildWhiteboardTexture(whiteboardText: string): THREE.CanvasTexture {
     let cursorY = 142;
     const maxY = 505;
 
-    const paragraphs = contentToDraw.split(/\r?\n/);
-
-    for (const para of paragraphs) {
+    for (const para of contentToDraw.split(/\r?\n/)) {
       if (cursorY > maxY) break;
       if (para.trim() === "") {
         cursorY += lineHeight * 0.65;
         continue;
       }
-
       let line = "";
       for (const ch of Array.from(para)) {
         const testLine = line + ch;
@@ -182,10 +160,109 @@ function buildWhiteboardTexture(whiteboardText: string): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Crisp 3D Desk Nameplate CanvasTexture showing Employee Name (or "空位") + Seat ID.
+ */
+function buildDeskNameplateTexture(
+  name: string | null,
+  seatId: string | null,
+  variant: "owner" | "manager" | "employee"
+): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 148;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    const bg =
+      variant === "owner"
+        ? "#1c1917"
+        : variant === "manager"
+        ? "#0f172a"
+        : name
+        ? "#1e293b"
+        : "#cbd5e1";
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 512, 148);
+
+    // Subtle accent top bar
+    ctx.fillStyle =
+      variant === "owner"
+        ? "#f59e0b"
+        : variant === "manager"
+        ? "#06b6d4"
+        : name
+        ? "#6366f1"
+        : "#94a3b8";
+    ctx.fillRect(0, 0, 512, 14);
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = name ? "#ffffff" : "#475569";
+    ctx.font = 'bold 54px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
+    ctx.fillText((name || "空位").slice(0, 8), 256, 86);
+
+    if (seatId) {
+      ctx.fillStyle =
+        variant === "owner"
+          ? "#fcd34d"
+          : name
+          ? "#94a3b8"
+          : "#64748b";
+      ctx.font = 'bold 26px monospace';
+      ctx.fillText(seatId, 256, 128);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Floor/Door architectural signage CanvasTexture (never bleeds over UI modals).
+ */
+function buildSignPlaqueTexture(
+  title: string,
+  subtitle: string,
+  bgColor: string,
+  accentColor: string,
+  textColor = "#ffffff"
+): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 140;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, 512, 140);
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(0, 0, 14, 140);
+    ctx.textAlign = "center";
+    ctx.fillStyle = textColor;
+    ctx.font = 'bold 48px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.fillText(title.slice(0, 10), 262, 74);
+    ctx.fillStyle = accentColor;
+    ctx.font = 'bold 24px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.fillText(subtitle.slice(0, 22), 262, 114);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 function CompanyPosterWall3D({
+  x,
+  z,
   workspaceName,
   posterUrl,
 }: {
+  x: number;
+  z: number;
   workspaceName: string;
   posterUrl?: string | null;
 }) {
@@ -222,9 +299,7 @@ function CompanyPosterWall3D({
       activeTexture = tex;
       setTexture(tex);
     };
-    img.onerror = () => {
-      applyFallback();
-    };
+    img.onerror = () => applyFallback();
     img.src = trimmedUrl;
 
     return () => {
@@ -234,20 +309,15 @@ function CompanyPosterWall3D({
   }, [posterUrl, workspaceName]);
 
   return (
-    <group position={[-7.2, 2.32, -9.82]}>
-      {/* Dark architectural gallery frame */}
+    <group position={[x, 2.35, z + 0.22]}>
       <mesh castShadow receiveShadow>
         <boxGeometry args={[5.5, 2.95, 0.14]} />
         <meshStandardMaterial color="#1e293b" roughness={0.35} metalness={0.3} />
       </mesh>
-
-      {/* Clean gallery mat border */}
       <mesh position={[0, 0, 0.075]}>
         <planeGeometry args={[5.24, 2.7]} />
         <meshStandardMaterial color="#ffffff" roughness={0.9} />
       </mesh>
-
-      {/* Poster / Logo Graphic */}
       <mesh position={[0, 0, 0.082]}>
         <planeGeometry args={[5.02, 2.5]} />
         {texture ? (
@@ -260,26 +330,29 @@ function CompanyPosterWall3D({
   );
 }
 
-function OfficeWhiteboard3D({ whiteboardText }: { whiteboardText?: string }) {
+function OfficeWhiteboard3D({
+  x,
+  z,
+  whiteboardText,
+}: {
+  x: number;
+  z: number;
+  whiteboardText?: string;
+}) {
   const [texture, setTexture] = useState<THREE.CanvasTexture | null>(null);
 
   useEffect(() => {
     const tex = buildWhiteboardTexture(whiteboardText ?? "");
     setTexture(tex);
-    return () => {
-      tex.dispose();
-    };
+    return () => tex.dispose();
   }, [whiteboardText]);
 
   return (
-    <group position={[-0.65, 2.32, -9.82]}>
-      {/* Metallic silver aluminum bezel */}
+    <group position={[x, 2.35, z + 0.22]}>
       <mesh castShadow receiveShadow>
         <boxGeometry args={[5.7, 2.95, 0.12]} />
         <meshStandardMaterial color="#94a3b8" roughness={0.35} metalness={0.6} />
       </mesh>
-
-      {/* Dynamic CanvasTexture Whiteboard Surface */}
       <mesh position={[0, 0, 0.068]}>
         <planeGeometry args={[5.44, 2.72]} />
         {texture ? (
@@ -288,28 +361,22 @@ function OfficeWhiteboard3D({ whiteboardText }: { whiteboardText?: string }) {
           <meshStandardMaterial color="#ffffff" />
         )}
       </mesh>
-
-      {/* Marker & Eraser Tray */}
       <mesh position={[0, -1.5, 0.16]} castShadow>
         <boxGeometry args={[5.5, 0.08, 0.24]} />
         <meshStandardMaterial color="#cbd5e1" roughness={0.4} metalness={0.5} />
       </mesh>
-
-      {/* Whiteboard Felt Eraser */}
       <mesh position={[-1.9, -1.41, 0.17]} castShadow>
         <boxGeometry args={[0.45, 0.11, 0.14]} />
         <meshStandardMaterial color="#1e3a8a" roughness={0.7} />
       </mesh>
-
-      {/* Red, Blue, Black Markers */}
       {[
-        { x: -0.95, color: "#ef4444" },
-        { x: -0.42, color: "#2563eb" },
-        { x: 0.11, color: "#0f172a" },
+        { mx: -0.95, color: "#ef4444" },
+        { mx: -0.42, color: "#2563eb" },
+        { mx: 0.11, color: "#0f172a" },
       ].map((pen) => (
         <mesh
           key={pen.color}
-          position={[pen.x, -1.43, 0.17]}
+          position={[pen.mx, -1.43, 0.17]}
           rotation={[0, 0, Math.PI / 2]}
           castShadow
         >
@@ -321,101 +388,144 @@ function OfficeWhiteboard3D({ whiteboardText }: { whiteboardText?: string }) {
   );
 }
 
-function WardrobeCabinet3D({
-  hideHtmlOverlays,
-  onClick,
+/**
+ * 3D Desk Nameplate placed cleanly on the front edge of every desk.
+ */
+function DeskNameplate3D({
+  name,
+  seatId,
+  variant,
+  posZ,
 }: {
-  hideHtmlOverlays: boolean;
-  onClick: () => void;
+  name: string | null;
+  seatId: string | null;
+  variant: "owner" | "manager" | "employee";
+  posZ: number;
 }) {
-  const [hovered, setHovered] = useState(false);
+  const [texture, setTexture] = useState<THREE.CanvasTexture | null>(null);
+
+  useEffect(() => {
+    const tex = buildDeskNameplateTexture(name, seatId, variant);
+    setTexture(tex);
+    return () => tex.dispose();
+  }, [name, seatId, variant]);
 
   return (
-    <group
-      position={[-12.85, 0, -8.45]}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHovered(true);
-        document.body.style.cursor = "pointer";
-      }}
-      onPointerOut={() => {
-        setHovered(false);
-        document.body.style.cursor = "auto";
-      }}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-    >
-      {/* Main warm oak cabinet body */}
-      <mesh position={[0, 1.15, 0]} castShadow receiveShadow>
-        <boxGeometry args={[1.55, 2.3, 0.85]} />
+    <group position={[-0.48, 0.86, posZ]} rotation={[-0.22, 0, 0]}>
+      {/* Metallic angled holder */}
+      <mesh castShadow>
+        <boxGeometry args={[0.62, 0.17, 0.04]} />
         <meshStandardMaterial
-          color={hovered ? "#c7d2fe" : "#d6b892"}
-          roughness={0.55}
+          color={variant === "owner" ? "#b45309" : "#334155"}
+          metalness={0.55}
+          roughness={0.35}
         />
       </mesh>
-
-      {/* Twin matte white cabinet doors */}
-      <mesh position={[-0.37, 1.15, 0.44]} castShadow>
-        <boxGeometry args={[0.7, 2.12, 0.05]} />
-        <meshStandardMaterial color="#f8fafc" roughness={0.4} />
+      {/* Front readable CanvasTexture plate */}
+      <mesh position={[0, 0, 0.022]}>
+        <planeGeometry args={[0.58, 0.145]} />
+        {texture ? (
+          <meshBasicMaterial map={texture} toneMapped={false} />
+        ) : (
+          <meshStandardMaterial color="#1e293b" />
+        )}
       </mesh>
-      <mesh position={[0.37, 1.15, 0.44]} castShadow>
-        <boxGeometry args={[0.7, 2.12, 0.05]} />
-        <meshStandardMaterial color="#f8fafc" roughness={0.4} />
-      </mesh>
-
-      {/* Brass Door Handles */}
-      <mesh position={[-0.08, 1.15, 0.49]}>
-        <boxGeometry args={[0.04, 0.32, 0.05]} />
-        <meshStandardMaterial color="#d97706" metalness={0.8} roughness={0.25} />
-      </mesh>
-      <mesh position={[0.08, 1.15, 0.49]}>
-        <boxGeometry args={[0.04, 0.32, 0.05]} />
-        <meshStandardMaterial color="#d97706" metalness={0.8} roughness={0.25} />
-      </mesh>
-
-      {hovered && !hideHtmlOverlays && (
-        <Html
-          position={[0, 2.55, 0]}
-          center
-          distanceFactor={15}
-          zIndexRange={[10, 0]}
-          style={{ pointerEvents: "none" }}
-        >
-          <div className="rounded-lg border border-indigo-400/50 bg-slate-900/90 px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap text-white shadow-lg">
-            點擊開啟更衣室（更換服裝顏色）
-          </div>
-        </Html>
-      )}
     </group>
   );
 }
 
-function DeskUnit({
-  anchor,
-  occupant,
+/**
+ * Translucent glowing indicator frame rendered STRICTLY ONLY around the logged-in user's own desk.
+ */
+function PersonalSeatAura3D({
+  width,
+  depth,
+}: {
+  width: number;
+  depth: number;
+}) {
+  const boxRef = useRef<THREE.Mesh | null>(null);
+
+  useFrame(({ clock }) => {
+    if (!boxRef.current) return;
+    const mat = boxRef.current.material as THREE.MeshStandardMaterial;
+    mat.opacity = 0.13 + Math.sin(clock.getElapsedTime() * 2.4) * 0.045;
+  });
+
+  const padW = width + 0.55;
+  const padD = depth + 1.05;
+
+  return (
+    <group>
+      {/* Soft glowing translucent bounding aura pillar */}
+      <mesh ref={boxRef} position={[0, 0.85, 0]}>
+        <boxGeometry args={[padW, 1.7, padD]} />
+        <meshStandardMaterial
+          color="#38bdf8"
+          emissive="#0284c7"
+          emissiveIntensity={0.45}
+          transparent
+          opacity={0.14}
+          depthWrite={false}
+        />
+      </mesh>
+      {/* Crisp translucent floor base highlight */}
+      <mesh position={[0, 0.035, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[padW, padD]} />
+        <meshBasicMaterial color="#38bdf8" transparent opacity={0.22} />
+      </mesh>
+    </group>
+  );
+}
+
+/**
+ * Dynamic Desk Unit supporting Employee (1x), Manager (2x wide perpendicular), and Owner (Executive) desks,
+ * each with slim non-clipping rear monitor stand, 3D desk nameplate, and personal translucent aura.
+ */
+function DeskUnit3D({
+  desk,
   isMine,
   hideHtmlOverlays,
   onClickDesk,
 }: {
-  anchor: SeatAnchor;
-  occupant?: WorkspaceMember;
+  desk: DynamicDeskPlacement;
   isMine: boolean;
   hideHtmlOverlays: boolean;
   onClickDesk: (member: WorkspaceMember) => void;
 }) {
   const [hovered, setHovered] = useState(false);
-  const [dx, dy, dz] = anchor.deskPos;
-  const [cx, cy, cz] = anchor.chairPos;
+  const occupant = desk.member;
   const hasSticky = Boolean(occupant?.sticky_note?.trim());
+
+  const tabletopColor = hovered
+    ? "#a5b4fc"
+    : isMine
+    ? "#dbeafe"
+    : desk.variant === "owner"
+    ? "#92623a"
+    : desk.variant === "manager"
+    ? "#c69f74"
+    : occupant
+    ? "#e5d3b8"
+    : "#e2e8f0";
+
+  const halfW = desk.width / 2 - 0.1;
+  const halfD = desk.depth / 2 - 0.1;
+
+  // Manager & Owner desks face South (+Z), so monitor sits slightly toward South side or Center
+  // while user sits behind at -Z facing +Z; Employee desks rotated ±90° have monitor at local -Z facing +Z!
+  const isFacingFront = desk.variant === "owner" || desk.variant === "manager";
+  const monitorZ = isFacingFront ? 0.16 : -0.2;
+  const monitorRotY = isFacingFront ? Math.PI : 0;
+  const keyboardZ = isFacingFront ? -0.18 : 0.16;
+  const nameplateZ = isFacingFront ? desk.depth / 2 - 0.14 : -desk.depth / 2 + 0.14;
 
   return (
     <group>
-      {/* Desk assembly */}
+      {/* Rotated Desk Assembly */}
       <group
-        position={[dx, dy, dz]}
+        position={desk.deskPos}
+        rotation={[0, desk.rotationY, 0]}
         onPointerOver={(e) => {
           e.stopPropagation();
           if (occupant) {
@@ -432,105 +542,141 @@ function DeskUnit({
           if (occupant) onClickDesk(occupant);
         }}
       >
-        {/* Warm natural oak tabletop */}
+        {/* ONLY current user's own seat renders the translucent highlight aura */}
+        {isMine && <PersonalSeatAura3D width={desk.width} depth={desk.depth} />}
+
+        {/* Tabletop */}
         <mesh position={[0, 0.76, 0]} castShadow receiveShadow>
-          <boxGeometry args={[2.1, 0.08, 1.05]} />
-          <meshStandardMaterial
-            color={
-              hovered
-                ? "#a5b4fc"
-                : isMine
-                ? "#e0e7ff"
-                : occupant
-                ? "#e5d3b8"
-                : "#e2e8f0"
-            }
-            roughness={0.5}
-          />
+          <boxGeometry args={[desk.width, 0.08, desk.depth]} />
+          <meshStandardMaterial color={tabletopColor} roughness={0.48} />
         </mesh>
 
-        {/* Charcoal aluminum legs */}
-        {[
-          [-0.95, 0.38, -0.42],
-          [0.95, 0.38, -0.42],
-          [-0.95, 0.38, 0.42],
-          [0.95, 0.38, 0.42],
-        ].map(([lx, ly, lz], i) => (
-          <mesh key={i} position={[lx, ly, lz]} castShadow>
-            <boxGeometry args={[0.07, 0.76, 0.07]} />
-            <meshStandardMaterial color="#334155" roughness={0.6} />
-          </mesh>
-        ))}
-
-        {/* Sleek Slim Rear Monitor Stand (flat base + thin rear neck behind bezel, zero screen clipping) */}
-        <mesh position={[0, 0.81, -0.25]} castShadow receiveShadow>
-          <boxGeometry args={[0.32, 0.02, 0.16]} />
-          <meshStandardMaterial color="#475569" roughness={0.45} metalness={0.35} />
-        </mesh>
-        <mesh position={[0, 0.96, -0.245]} castShadow>
-          <boxGeometry args={[0.07, 0.3, 0.025]} />
-          <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.35} />
-        </mesh>
-        <mesh position={[0, 1.1, -0.232]}>
-          <boxGeometry args={[0.14, 0.12, 0.018]} />
-          <meshStandardMaterial color="#334155" roughness={0.5} />
-        </mesh>
-        {/* Monitor bezel */}
-        <mesh position={[0, 1.15, -0.2]} castShadow>
-          <boxGeometry args={[0.96, 0.52, 0.05]} />
-          <meshStandardMaterial color="#1e293b" />
-        </mesh>
-        {/* Screen display surface */}
-        <mesh position={[0, 1.15, -0.173]}>
-          <planeGeometry args={[0.88, 0.44]} />
-          <meshStandardMaterial
-            color={occupant ? (isMine ? "#38bdf8" : "#6366f1") : "#cbd5e1"}
-            emissive={occupant ? (isMine ? "#0284c7" : "#4338ca") : "#000000"}
-            emissiveIntensity={occupant ? 0.35 : 0}
-          />
-        </mesh>
-
-        {/* Keyboard */}
-        <mesh position={[0, 0.81, 0.14]} castShadow>
-          <boxGeometry args={[0.56, 0.025, 0.19]} />
-          <meshStandardMaterial color="#475569" />
-        </mesh>
-
-        {/* Public Yellow Sticky Note pinned on monitor corner */}
-        {hasSticky && (
-          <mesh position={[0.42, 1.24, -0.16]} rotation={[0, 0, -0.08]}>
-            <boxGeometry args={[0.17, 0.17, 0.02]} />
+        {/* Modesty Front Panel for Owner & Manager Desks */}
+        {(desk.variant === "owner" || desk.variant === "manager") && (
+          <mesh position={[0, 0.42, desk.depth / 2 - 0.08]} castShadow>
+            <boxGeometry args={[desk.width - 0.18, 0.62, 0.05]} />
             <meshStandardMaterial
-              color="#fde047"
-              emissive="#facc15"
-              emissiveIntensity={0.2}
+              color={desk.variant === "owner" ? "#5c3d24" : "#334155"}
+              roughness={0.55}
             />
           </mesh>
         )}
 
-        {/* Hover-only seat label (hidden whenever any Modal is open, low z-index) */}
+        {/* Legs */}
+        {[
+          [-halfW, 0.38, -halfD],
+          [halfW, 0.38, -halfD],
+          [-halfW, 0.38, halfD],
+          [halfW, 0.38, halfD],
+        ].map(([lx, ly, lz], i) => (
+          <mesh key={i} position={[lx, ly, lz]} castShadow>
+            <boxGeometry args={[0.07, 0.76, 0.07]} />
+            <meshStandardMaterial color="#334155" roughness={0.55} />
+          </mesh>
+        ))}
+
+        {/* Slim Non-Clipping Rear Monitor Assembly */}
+        <group position={[0.18, 0, monitorZ]} rotation={[0, monitorRotY, 0]}>
+          <mesh position={[0, 0.81, -0.05]} castShadow receiveShadow>
+            <boxGeometry args={[0.32, 0.02, 0.16]} />
+            <meshStandardMaterial
+              color="#475569"
+              roughness={0.45}
+              metalness={0.35}
+            />
+          </mesh>
+          <mesh position={[0, 0.96, -0.045]} castShadow>
+            <boxGeometry args={[0.07, 0.3, 0.025]} />
+            <meshStandardMaterial
+              color="#334155"
+              roughness={0.45}
+              metalness={0.35}
+            />
+          </mesh>
+          <mesh position={[0, 1.1, -0.032]}>
+            <boxGeometry args={[0.14, 0.12, 0.018]} />
+            <meshStandardMaterial color="#334155" roughness={0.5} />
+          </mesh>
+          <mesh position={[0, 1.15, 0]} castShadow>
+            <boxGeometry
+              args={[desk.variant === "owner" ? 1.15 : 0.94, 0.52, 0.05]}
+            />
+            <meshStandardMaterial color="#1e293b" />
+          </mesh>
+          <mesh position={[0, 1.15, 0.027]}>
+            <planeGeometry
+              args={[desk.variant === "owner" ? 1.07 : 0.86, 0.44]}
+            />
+            <meshStandardMaterial
+              color={occupant ? (isMine ? "#38bdf8" : "#6366f1") : "#cbd5e1"}
+              emissive={
+                occupant ? (isMine ? "#0284c7" : "#4338ca") : "#000000"
+              }
+              emissiveIntensity={occupant ? 0.35 : 0}
+            />
+          </mesh>
+          {hasSticky && (
+            <mesh position={[0.4, 1.24, 0.036]} rotation={[0, 0, -0.08]}>
+              <boxGeometry args={[0.16, 0.16, 0.018]} />
+              <meshStandardMaterial
+                color="#fde047"
+                emissive="#facc15"
+                emissiveIntensity={0.2}
+              />
+            </mesh>
+          )}
+        </group>
+
+        {/* Keyboard */}
+        <mesh position={[0.18, 0.81, keyboardZ]} castShadow>
+          <boxGeometry args={[0.54, 0.025, 0.18]} />
+          <meshStandardMaterial color="#475569" />
+        </mesh>
+
+        {/* 3D Desk Nameplate (CanvasTexture showing Employee Name or "空位") */}
+        <DeskNameplate3D
+          name={occupant?.display_name ?? null}
+          seatId={desk.seatId}
+          variant={desk.variant}
+          posZ={nameplateZ}
+        />
+
+        {/* Hover-only tooltip (low zIndexRange, hidden when Modal open) */}
         {hovered && !hideHtmlOverlays && (
           <Html
-            position={[0, 1.68, -0.2]}
+            position={[0, 1.72, 0]}
             center
             distanceFactor={16}
             zIndexRange={[10, 0]}
             style={{ pointerEvents: "none" }}
           >
-            <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] whitespace-nowrap text-slate-200 shadow-lg">
-              {anchor.id}
+            <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 px-2.5 py-0.5 text-[10px] whitespace-nowrap text-slate-200 shadow-lg">
+              {desk.seatId || desk.department}
               {occupant ? ` · ${occupant.display_name}` : " · 空位"}
             </div>
           </Html>
         )}
       </group>
 
-      {/* Modern Ergonomic Chair */}
-      <group position={[cx, cy, cz]}>
+      {/* Office Chair positioned at chairPos */}
+      <group
+        position={desk.chairPos}
+        rotation={[
+          0,
+          isFacingFront ? desk.rotationY + Math.PI : desk.rotationY,
+          0,
+        ]}
+      >
         <mesh position={[0, 0.45, 0]} castShadow>
           <cylinderGeometry args={[0.32, 0.32, 0.08, 16]} />
           <meshStandardMaterial
-            color={isMine ? "#4f46e5" : "#475569"}
+            color={
+              desk.variant === "owner"
+                ? "#92400e"
+                : isMine
+                ? "#4f46e5"
+                : "#475569"
+            }
             roughness={0.55}
           />
         </mesh>
@@ -538,10 +684,18 @@ function DeskUnit({
           <cylinderGeometry args={[0.05, 0.05, 0.42, 8]} />
           <meshStandardMaterial color="#334155" />
         </mesh>
-        <mesh position={[0, 0.76, 0.26]} castShadow>
-          <boxGeometry args={[0.54, 0.55, 0.08]} />
+        <mesh position={[0, 0.78, 0.26]} castShadow>
+          <boxGeometry
+            args={[0.54, desk.variant === "owner" ? 0.68 : 0.55, 0.08]}
+          />
           <meshStandardMaterial
-            color={isMine ? "#4f46e5" : "#475569"}
+            color={
+              desk.variant === "owner"
+                ? "#92400e"
+                : isMine
+                ? "#4f46e5"
+                : "#475569"
+            }
             roughness={0.55}
           />
         </mesh>
@@ -550,55 +704,47 @@ function DeskUnit({
   );
 }
 
-function ProjectionScreen3D({ stream }: { stream: MediaStream | null }) {
-  const [videoTexture, setVideoTexture] = useState<THREE.VideoTexture | null>(
-    null
-  );
+/**
+ * Department Floor Zone Band + Embedded Floor Plaque (no floating HTML overlap).
+ */
+function DepartmentZoneBand3D({ band }: { band: DepartmentBand }) {
+  const [plaqueTex, setPlaqueTex] = useState<THREE.CanvasTexture | null>(null);
 
   useEffect(() => {
-    if (!stream) {
-      setVideoTexture(null);
-      return;
-    }
+    const tex = buildSignPlaqueTexture(
+      band.name,
+      "DEPARTMENT ZONE",
+      "#1e293b",
+      "#6366f1"
+    );
+    setPlaqueTex(tex);
+    return () => tex.dispose();
+  }, [band.name]);
 
-    const video = document.createElement("video");
-    video.srcObject = stream;
-    video.muted = true;
-    video.playsInline = true;
-    void video.play().catch(() => {});
-
-    const tex = new THREE.VideoTexture(video);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.minFilter = THREE.LinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    setVideoTexture(tex);
-
-    return () => {
-      tex.dispose();
-      video.pause();
-      video.srcObject = null;
-    };
-  }, [stream]);
+  const width = band.maxX - band.minX;
+  const depth = band.maxZ - band.minZ;
+  const centerZ = (band.minZ + band.maxZ) / 2;
 
   return (
-    <group position={[9.1, 2.32, -9.82]}>
-      {/* Dark bezel frame */}
-      <mesh castShadow>
-        <boxGeometry args={[5.4, 2.95, 0.14]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.35} metalness={0.4} />
+    <group>
+      <mesh
+        position={[band.centerX, 0.015, centerZ]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+      >
+        <planeGeometry args={[width, depth]} />
+        <meshStandardMaterial color="#e4ecf6" roughness={0.92} />
       </mesh>
-
-      {/* Live Projection Canvas */}
-      <mesh position={[0, 0, 0.08]}>
-        <planeGeometry args={[5.12, 2.7]} />
-        {videoTexture ? (
-          <meshBasicMaterial map={videoTexture} toneMapped={false} />
+      {/* Crisp embedded floor header plaque at the northern edge of each department */}
+      <mesh
+        position={[band.centerX, 0.022, band.minZ + 0.35]}
+        rotation={[-Math.PI / 2, 0, 0]}
+      >
+        <planeGeometry args={[2.1, 0.56]} />
+        {plaqueTex ? (
+          <meshBasicMaterial map={plaqueTex} toneMapped={false} />
         ) : (
-          <meshStandardMaterial
-            color="#0f172a"
-            emissive="#0ea5e9"
-            emissiveIntensity={0.18}
-          />
+          <meshStandardMaterial color="#1e293b" />
         )}
       </mesh>
     </group>
@@ -606,316 +752,234 @@ function ProjectionScreen3D({ stream }: { stream: MediaStream | null }) {
 }
 
 /**
- * 3-Tier Role 3D Avatar Model (member / manager / owner) with live outfit_color customization.
+ * Private Glass-Walled Owner Suite in the Northeast Corner.
  */
-function AvatarMesh({
-  x,
-  z,
-  displayName,
-  role,
-  jobTitle,
-  outfitColor,
-  statusNote,
-  isDnd,
-  isSelf,
+function OwnerPrivateOffice3D({ layout }: { layout: DynamicOfficeLayout }) {
+  const { ownerSuite } = layout;
+  const width = ownerSuite.maxX - ownerSuite.minX;
+  const depth = ownerSuite.maxZ - ownerSuite.minZ;
+  const cx = (ownerSuite.minX + ownerSuite.maxX) / 2;
+  const cz = (ownerSuite.minZ + ownerSuite.maxZ) / 2;
+
+  const [signTex, setSignTex] = useState<THREE.CanvasTexture | null>(null);
+  useEffect(() => {
+    const tex = buildSignPlaqueTexture(
+      "老闆專屬辦公室",
+      "OWNER PRIVATE SUITE",
+      "#1c1917",
+      "#f59e0b"
+    );
+    setSignTex(tex);
+    return () => tex.dispose();
+  }, []);
+
+  return (
+    <group>
+      {/* Warm executive champagne carpet */}
+      <mesh
+        position={[cx, 0.02, cz]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+      >
+        <planeGeometry args={[width, depth]} />
+        <meshStandardMaterial color="#ece4d6" roughness={0.9} />
+      </mesh>
+
+      {/* West Glass Partition Wall (with open entrance doorway near South end) */}
+      <mesh position={[ownerSuite.minX, 1.35, ownerSuite.minZ + (depth - 1.9) / 2]}>
+        <boxGeometry args={[0.1, 2.7, Math.max(1, depth - 1.9)]} />
+        <meshStandardMaterial
+          color="#fbbf24"
+          transparent
+          opacity={0.18}
+          roughness={0.12}
+        />
+      </mesh>
+      {/* West Wall Top Aluminum Frame */}
+      <mesh position={[ownerSuite.minX, 2.72, cz]}>
+        <boxGeometry args={[0.14, 0.1, depth]} />
+        <meshStandardMaterial color="#44403c" metalness={0.4} />
+      </mesh>
+      {/* Doorway vertical post */}
+      <mesh position={[ownerSuite.minX, 1.35, ownerSuite.maxZ - 1.85]}>
+        <boxGeometry args={[0.14, 2.7, 0.12]} />
+        <meshStandardMaterial color="#44403c" metalness={0.4} />
+      </mesh>
+
+      {/* South Glass Partition Wall */}
+      <mesh position={[cx, 1.35, ownerSuite.maxZ]}>
+        <boxGeometry args={[width, 2.7, 0.1]} />
+        <meshStandardMaterial
+          color="#fbbf24"
+          transparent
+          opacity={0.18}
+          roughness={0.12}
+        />
+      </mesh>
+      <mesh position={[cx, 2.72, ownerSuite.maxZ]}>
+        <boxGeometry args={[width, 0.1, 0.14]} />
+        <meshStandardMaterial color="#44403c" metalness={0.4} />
+      </mesh>
+
+      {/* Owner Suite Plaque mounted cleanly above South glass frame */}
+      <mesh position={[cx, 2.98, ownerSuite.maxZ + 0.08]}>
+        <planeGeometry args={[2.5, 0.68]} />
+        {signTex ? (
+          <meshBasicMaterial map={signTex} toneMapped={false} />
+        ) : (
+          <meshStandardMaterial color="#1c1917" />
+        )}
+      </mesh>
+    </group>
+  );
+}
+
+/**
+ * Prominent 3D Meeting Room Door mounted on the East Wall (click or walk near to open Lobby Modal).
+ */
+function MeetingRoomDoor3D({
+  layout,
+  activeMeetingCount,
   hideHtmlOverlays,
-  onClick,
+  onClickDoor,
 }: {
-  x: number;
-  z: number;
-  displayName: string;
-  role: MemberRole;
-  jobTitle?: string;
-  outfitColor: string;
-  statusNote: string;
-  isDnd: boolean;
-  isSelf: boolean;
+  layout: DynamicOfficeLayout;
+  activeMeetingCount: number;
   hideHtmlOverlays: boolean;
-  onClick?: () => void;
+  onClickDoor: () => void;
 }) {
-  const groupRef = useRef<THREE.Group | null>(null);
-  const posRef = useRef(new THREE.Vector3(x, 0, z));
   const [hovered, setHovered] = useState(false);
+  const [signTex, setSignTex] = useState<THREE.CanvasTexture | null>(null);
 
-  useFrame((_, delta) => {
-    const grp = groupRef.current;
-    if (!grp) return;
-    const target = new THREE.Vector3(x, 0, z);
-    const dx = target.x - posRef.current.x;
-    const dz = target.z - posRef.current.z;
-    const dist = Math.hypot(dx, dz);
+  useEffect(() => {
+    const tex = buildSignPlaqueTexture(
+      "會議室大門",
+      activeMeetingCount > 0
+        ? `${activeMeetingCount} 間會議進行中 · 點擊進入`
+        : "點擊或走近建立會議室",
+      "#0f172a",
+      "#06b6d4"
+    );
+    setSignTex(tex);
+    return () => tex.dispose();
+  }, [activeMeetingCount]);
 
-    if (dist > 0.01) {
-      const step = Math.min(1, delta * 9);
-      posRef.current.lerp(target, step);
-      grp.position.set(posRef.current.x, 0, posRef.current.z);
-      const angle = Math.atan2(dx, dz);
-      grp.rotation.y = angle;
-    } else {
-      grp.position.set(x, 0, z);
-    }
-  });
-
-  const indicator = getStatusIndicator(isDnd, statusNote);
-  const primaryColor = outfitColor || "#3b82f6";
+  const { pos, rotationY } = layout.meetingDoor;
 
   return (
     <group
-      ref={groupRef}
-      position={[x, 0, z]}
+      position={pos}
+      rotation={[0, rotationY, 0]}
       onPointerOver={(e) => {
-        if (!isSelf && onClick) {
-          e.stopPropagation();
-          setHovered(true);
-          document.body.style.cursor = "pointer";
-        }
+        e.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = "pointer";
       }}
       onPointerOut={() => {
         setHovered(false);
         document.body.style.cursor = "auto";
       }}
       onClick={(e) => {
-        if (!isSelf && onClick) {
-          e.stopPropagation();
-          onClick();
-        }
+        e.stopPropagation();
+        onClickDoor();
       }}
     >
-      {/* Ground selection ring (Owner gets subtle golden halo ring) */}
-      <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.42, 0.54, 28]} />
-        <meshBasicMaterial
-          color={
-            role === "owner"
-              ? "#f59e0b"
-              : isSelf
-              ? "#4f46e5"
-              : hovered
-              ? "#10b981"
-              : indicator.hex
-          }
+      {/* Welcome Floor Mat in front of Meeting Door */}
+      <mesh position={[0, 0.025, 0.85]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[2.6, 1.3]} />
+        <meshStandardMaterial
+          color={hovered ? "#38bdf8" : "#0ea5e9"}
           transparent
-          opacity={role === "owner" || isSelf || hovered ? 0.85 : 0.5}
+          opacity={hovered ? 0.35 : 0.2}
         />
       </mesh>
 
-      {/* Dark Trousers (Twin Legs) */}
-      <mesh position={[-0.12, 0.25, 0]} castShadow>
-        <capsuleGeometry args={[0.095, 0.26, 6, 12]} />
+      {/* Architectural Door Frame */}
+      <mesh position={[-1.25, 1.4, 0]} castShadow>
+        <boxGeometry args={[0.16, 2.8, 0.24]} />
+        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+      </mesh>
+      <mesh position={[1.25, 1.4, 0]} castShadow>
+        <boxGeometry args={[0.16, 2.8, 0.24]} />
+        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+      </mesh>
+      <mesh position={[0, 2.8, 0]} castShadow>
+        <boxGeometry args={[2.68, 0.18, 0.26]} />
+        <meshStandardMaterial color="#1e293b" metalness={0.4} roughness={0.4} />
+      </mesh>
+
+      {/* Twin Glass-Inset Meeting Room Doors */}
+      <mesh position={[-0.58, 1.38, 0]} castShadow>
+        <boxGeometry args={[1.12, 2.68, 0.1]} />
         <meshStandardMaterial
-          color={role === "owner" ? "#0f172a" : "#1e293b"}
-          roughness={0.65}
+          color={hovered ? "#334155" : "#1e293b"}
+          roughness={0.4}
         />
       </mesh>
-      <mesh position={[0.12, 0.25, 0]} castShadow>
-        <capsuleGeometry args={[0.095, 0.26, 6, 12]} />
+      <mesh position={[0.58, 1.38, 0]} castShadow>
+        <boxGeometry args={[1.12, 2.68, 0.1]} />
         <meshStandardMaterial
-          color={role === "owner" ? "#0f172a" : "#1e293b"}
-          roughness={0.65}
+          color={hovered ? "#334155" : "#1e293b"}
+          roughness={0.4}
         />
       </mesh>
 
-      {/* --- ROLE-SPECIFIC UPPER BODY OUTFIT --- */}
-      {role === "owner" ? (
-        /* OWNER: Formal Suit Blazer + White Shirt + Tie + Gold Brooch + Mini Golden Crown */
-        <group>
-          {/* Tailored Suit Blazer Torso */}
-          <mesh position={[0, 0.76, 0]} castShadow>
-            <boxGeometry args={[0.56, 0.62, 0.32]} />
-            <meshStandardMaterial
-              color={primaryColor}
-              roughness={0.38}
-              emissive={hovered ? primaryColor : "#000000"}
-              emissiveIntensity={hovered ? 0.25 : 0}
-            />
-          </mesh>
-          {/* Structured Blazer Sleeves */}
-          <mesh position={[-0.34, 0.74, 0]} rotation={[0, 0, 0.14]} castShadow>
-            <capsuleGeometry args={[0.085, 0.36, 6, 12]} />
-            <meshStandardMaterial color={primaryColor} roughness={0.38} />
-          </mesh>
-          <mesh position={[0.34, 0.74, 0]} rotation={[0, 0, -0.14]} castShadow>
-            <capsuleGeometry args={[0.085, 0.36, 6, 12]} />
-            <meshStandardMaterial color={primaryColor} roughness={0.38} />
-          </mesh>
-          {/* Crisp White Inner Dress Shirt V-Front */}
-          <mesh position={[0, 0.86, 0.165]}>
-            <boxGeometry args={[0.2, 0.38, 0.025]} />
-            <meshStandardMaterial color="#ffffff" roughness={0.4} />
-          </mesh>
-          {/* Formal Suit Lapels (Left & Right) */}
-          <mesh position={[-0.12, 0.9, 0.172]} rotation={[0, 0, -0.22]}>
-            <boxGeometry args={[0.08, 0.3, 0.03]} />
-            <meshStandardMaterial color={primaryColor} roughness={0.3} />
-          </mesh>
-          <mesh position={[0.12, 0.9, 0.172]} rotation={[0, 0, 0.22]}>
-            <boxGeometry args={[0.08, 0.3, 0.03]} />
-            <meshStandardMaterial color={primaryColor} roughness={0.3} />
-          </mesh>
-          {/* Silk Necktie */}
-          <mesh position={[0, 0.83, 0.182]}>
-            <boxGeometry args={[0.065, 0.34, 0.02]} />
-            <meshStandardMaterial color="#991b1b" roughness={0.3} />
-          </mesh>
-          {/* Metallic Gold Chest Brooch */}
-          <mesh position={[0.16, 0.88, 0.19]}>
-            <sphereGeometry args={[0.038, 12, 12]} />
-            <meshStandardMaterial
-              color="#facc15"
-              metalness={0.92}
-              roughness={0.15}
-            />
-          </mesh>
-        </group>
-      ) : role === "manager" ? (
-        /* MANAGER: White Collared Dress Shirt + Layered Vest (outfitColor) + Silver ID Badge */
-        <group>
-          {/* Crisp White Collared Shirt Base + White Sleeves */}
-          <mesh position={[0, 0.77, 0]} castShadow>
-            <boxGeometry args={[0.48, 0.58, 0.28]} />
-            <meshStandardMaterial color="#f8fafc" roughness={0.45} />
-          </mesh>
-          <mesh position={[-0.31, 0.74, 0]} rotation={[0, 0, 0.15]} castShadow>
-            <capsuleGeometry args={[0.08, 0.34, 6, 12]} />
-            <meshStandardMaterial color="#f8fafc" roughness={0.45} />
-          </mesh>
-          <mesh position={[0.31, 0.74, 0]} rotation={[0, 0, -0.15]} castShadow>
-            <capsuleGeometry args={[0.08, 0.34, 6, 12]} />
-            <meshStandardMaterial color="#f8fafc" roughness={0.45} />
-          </mesh>
-          {/* Tailored Layered Vest / Waistcoat */}
-          <mesh position={[0, 0.74, 0]} castShadow>
-            <boxGeometry args={[0.52, 0.48, 0.31]} />
-            <meshStandardMaterial
-              color={primaryColor}
-              roughness={0.42}
-              emissive={hovered ? primaryColor : "#000000"}
-              emissiveIntensity={hovered ? 0.25 : 0}
-            />
-          </mesh>
-          {/* White Shirt Collar Flaps */}
-          <mesh position={[-0.08, 1.03, 0.13]} rotation={[0.2, 0, -0.35]}>
-            <boxGeometry args={[0.12, 0.08, 0.04]} />
-            <meshStandardMaterial color="#ffffff" roughness={0.35} />
-          </mesh>
-          <mesh position={[0.08, 1.03, 0.13]} rotation={[0.2, 0, 0.35]}>
-            <boxGeometry args={[0.12, 0.08, 0.04]} />
-            <meshStandardMaterial color="#ffffff" roughness={0.35} />
-          </mesh>
-          {/* Metallic Silver Manager ID Badge on Chest */}
-          <mesh position={[0.15, 0.84, 0.17]}>
-            <boxGeometry args={[0.09, 0.12, 0.02]} />
-            <meshStandardMaterial
-              color="#e2e8f0"
-              metalness={0.85}
-              roughness={0.2}
-            />
-          </mesh>
-          <mesh position={[0.15, 0.91, 0.172]}>
-            <boxGeometry args={[0.04, 0.025, 0.025]} />
-            <meshStandardMaterial color="#38bdf8" metalness={0.5} />
-          </mesh>
-        </group>
-      ) : (
-        /* MEMBER: Clean Casual Crewneck Shirt + Rounded Sleeves */
-        <group>
-          <mesh position={[0, 0.76, 0]} castShadow>
-            <capsuleGeometry args={[0.24, 0.34, 8, 16]} />
-            <meshStandardMaterial
-              color={primaryColor}
-              roughness={0.48}
-              emissive={hovered ? primaryColor : "#000000"}
-              emissiveIntensity={hovered ? 0.25 : 0}
-            />
-          </mesh>
-          <mesh position={[-0.29, 0.74, 0]} rotation={[0, 0, 0.2]} castShadow>
-            <capsuleGeometry args={[0.075, 0.3, 6, 12]} />
-            <meshStandardMaterial color={primaryColor} roughness={0.48} />
-          </mesh>
-          <mesh position={[0.29, 0.74, 0]} rotation={[0, 0, -0.2]} castShadow>
-            <capsuleGeometry args={[0.075, 0.3, 6, 12]} />
-            <meshStandardMaterial color={primaryColor} roughness={0.48} />
-          </mesh>
-          {/* Subtle White Crewneck Rim */}
-          <mesh position={[0, 1.03, 0]} rotation={[Math.PI / 2, 0, 0]}>
-            <torusGeometry args={[0.14, 0.025, 8, 20]} />
-            <meshStandardMaterial color="#f8fafc" roughness={0.5} />
-          </mesh>
-        </group>
-      )}
-
-      {/* Head */}
-      <mesh position={[0, 1.32, 0]} castShadow>
-        <sphereGeometry args={[0.24, 20, 20]} />
-        <meshStandardMaterial color="#fde8d7" roughness={0.45} />
+      {/* Frosted Sky-Blue Glass Door Panes */}
+      <mesh position={[-0.58, 1.55, 0.055]}>
+        <planeGeometry args={[0.78, 1.65]} />
+        <meshStandardMaterial
+          color="#7dd3fc"
+          emissive="#0284c7"
+          emissiveIntensity={activeMeetingCount > 0 ? 0.35 : 0.15}
+          transparent
+          opacity={0.75}
+        />
+      </mesh>
+      <mesh position={[0.58, 1.55, 0.055]}>
+        <planeGeometry args={[0.78, 1.65]} />
+        <meshStandardMaterial
+          color="#7dd3fc"
+          emissive="#0284c7"
+          emissiveIntensity={activeMeetingCount > 0 ? 0.35 : 0.15}
+          transparent
+          opacity={0.75}
+        />
       </mesh>
 
-      {/* Directional Visor / Glasses */}
-      <mesh position={[0, 1.34, 0.2]}>
-        <boxGeometry args={[0.22, 0.07, 0.05]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.25} />
+      {/* Stainless Steel Handles */}
+      <mesh position={[-0.12, 1.25, 0.09]}>
+        <boxGeometry args={[0.045, 0.45, 0.06]} />
+        <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
+      </mesh>
+      <mesh position={[0.12, 1.25, 0.09]}>
+        <boxGeometry args={[0.045, 0.45, 0.06]} />
+        <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
       </mesh>
 
-      {/* Owner Mini Golden Crown */}
-      {role === "owner" && (
-        <group position={[0, 1.58, 0]}>
-          <mesh castShadow>
-            <cylinderGeometry args={[0.15, 0.13, 0.08, 16]} />
-            <meshStandardMaterial
-              color="#fbbf24"
-              metalness={0.9}
-              roughness={0.18}
-            />
-          </mesh>
-          {[-0.09, 0, 0.09].map((cx, i) => (
-            <mesh
-              key={i}
-              position={[cx, 0.075, i === 1 ? 0.08 : -0.04]}
-              castShadow
-            >
-              <coneGeometry args={[0.045, 0.09, 6]} />
-              <meshStandardMaterial
-                color="#facc15"
-                metalness={0.92}
-                roughness={0.15}
-              />
-            </mesh>
-          ))}
-        </group>
-      )}
+      {/* Glowing Overhead Door Signboard */}
+      <mesh position={[0, 3.25, 0.06]} castShadow>
+        <boxGeometry args={[2.55, 0.72, 0.08]} />
+        <meshStandardMaterial color="#0f172a" />
+      </mesh>
+      <mesh position={[0, 3.25, 0.11]}>
+        <planeGeometry args={[2.46, 0.65]} />
+        {signTex ? (
+          <meshBasicMaterial map={signTex} toneMapped={false} />
+        ) : (
+          <meshStandardMaterial color="#0f172a" />
+        )}
+      </mesh>
 
-      {/* Overhead Floating Name + Unified Status Light + Note (low zIndexRange, hidden when Modal open) */}
-      {!hideHtmlOverlays && (
+      {hovered && !hideHtmlOverlays && (
         <Html
-          position={[0, role === "owner" ? 2.15 : 1.98, 0]}
+          position={[0, 3.9, 0.2]}
           center
-          distanceFactor={15}
+          distanceFactor={16}
           zIndexRange={[10, 0]}
           style={{ pointerEvents: "none" }}
         >
-          <div className="flex flex-col items-center gap-0.5 select-none">
-            <div className="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-md">
-              <span
-                className={`h-2 w-2 rounded-full ${indicator.dotClass}`}
-              />
-              <span>
-                {displayName}
-                {isSelf ? " (我)" : ""}
-              </span>
-              <span className="rounded bg-white/10 px-1 text-[9px] text-slate-200">
-                {jobTitle?.trim() || formatRoleLabel(role)}
-              </span>
-              {isDnd && (
-                <span className="rounded bg-red-500/25 px-1 text-[9px] text-red-300">
-                  勿擾
-                </span>
-              )}
-            </div>
-            {statusNote && (
-              <div className="max-w-[140px] truncate rounded-md bg-white/90 px-1.5 py-0.5 text-[9px] font-medium text-slate-700 shadow-sm ring-1 ring-slate-200">
-                {statusNote}
-              </div>
-            )}
+          <div className="rounded-lg border border-cyan-400/50 bg-slate-950/90 px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap text-cyan-200 shadow-lg">
+            點擊開啟會議室大廳
           </div>
         </Html>
       )}
@@ -924,27 +988,29 @@ function AvatarMesh({
 }
 
 function OfficeWorld({
+  layout,
   workspaceName,
   posterUrl,
   whiteboardText,
+  activeMeetingCount,
   currentMember,
   myOutfitColor,
   activeMembers,
   myPosition,
   teleportSeq,
   peers,
-  activeProjectionStream,
   hideHtmlOverlays,
   onMovePosition,
   onClickDesk,
   onClickColleague,
-  onClickWardrobe,
+  onTriggerMeetingDoor,
 }: OfficeScene3DProps) {
   const myPosRef = useRef<[number, number]>(myPosition);
   const targetPosRef = useRef<[number, number] | null>(null);
   const [clickMarker, setClickMarker] = useState<[number, number] | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const lastBroadcastPosRef = useRef<[number, number]>(myPosition);
+  const doorProximityArmedRef = useRef(true);
 
   useEffect(() => {
     myPosRef.current = myPosition;
@@ -992,7 +1058,7 @@ function OfficeWorld({
   }, []);
 
   useFrame((_, delta) => {
-    const speed = 5.4;
+    const speed = 5.6;
     let [x, z] = myPosRef.current;
     let moved = false;
 
@@ -1008,7 +1074,7 @@ function OfficeWorld({
       const len = Math.hypot(vx, vz);
       x += (vx / len) * speed * delta;
       z += (vz / len) * speed * delta;
-      [x, z] = clampPosition(x, z);
+      [x, z] = clampDynamicPosition(layout, x, z);
       moved = true;
     } else if (targetPosRef.current) {
       const [tx, tz] = targetPosRef.current;
@@ -1025,7 +1091,7 @@ function OfficeWorld({
         const step = Math.min(dist, speed * delta);
         x += (dx / dist) * step;
         z += (dz / dist) * step;
-        [x, z] = clampPosition(x, z);
+        [x, z] = clampDynamicPosition(layout, x, z);
         moved = true;
       }
     }
@@ -1037,16 +1103,20 @@ function OfficeWorld({
         lastBroadcastPosRef.current = [x, z];
         onMovePosition([x, z]);
       }
+
+      // Check proximity to East-Wall Meeting Room Door (with hysteresis)
+      const [dxDoor, dzDoor] = layout.meetingDoor.triggerPos;
+      const distToDoor = Math.hypot(x - dxDoor, z - dzDoor);
+      if (distToDoor < 1.85 && doorProximityArmedRef.current && !hideHtmlOverlays) {
+        doorProximityArmedRef.current = false;
+        targetPosRef.current = null;
+        setClickMarker(null);
+        onTriggerMeetingDoor();
+      } else if (distToDoor > 2.8) {
+        doorProximityArmedRef.current = true;
+      }
     }
   });
-
-  const occupantBySeat = useMemo(() => {
-    const map = new Map<SeatId, WorkspaceMember>();
-    activeMembers.forEach((m) => {
-      if (m.seat_id) map.set(m.seat_id, m);
-    });
-    return map;
-  }, [activeMembers]);
 
   const memberById = useMemo(() => {
     const map = new Map<string, WorkspaceMember>();
@@ -1054,9 +1124,12 @@ function OfficeWorld({
     return map;
   }, [activeMembers]);
 
-  const otherPeers = useMemo(
+  // Only show colleagues who are currently in the main office (NOT inside an independent meeting room)
+  const otherMainOfficePeers = useMemo(
     () =>
-      Object.values(peers).filter((p) => p.memberId !== currentMember.id),
+      Object.values(peers).filter(
+        (p) => p.memberId !== currentMember.id && !p.activeMeetingRoomId
+      ),
     [currentMember.id, peers]
   );
 
@@ -1064,147 +1137,147 @@ function OfficeWorld({
 
   function handleFloorClick(e: ThreeEvent<MouseEvent>) {
     e.stopPropagation();
-    const clamped = clampPosition(e.point.x, e.point.z);
+    const clamped = clampDynamicPosition(layout, e.point.x, e.point.z);
     targetPosRef.current = clamped;
     setClickMarker(clamped);
   }
 
+  const { floor, lounge, northWall } = layout;
+  const gridSpan = Math.ceil(Math.max(floor.width, floor.depth) + 4);
+  const loungeCenterX = (lounge.minX + lounge.maxX) / 2;
+  const loungeCenterZ = (lounge.minZ + lounge.maxZ) / 2;
+  const loungeW = lounge.maxX - lounge.minX;
+  const loungeD = lounge.maxZ - lounge.minZ;
+
   return (
     <>
-      {/* Bright Modern Studio White Background & Balanced Architectural Lighting */}
       <color attach="background" args={["#f4f6f9"]} />
       <hemisphereLight args={["#ffffff", "#dbe3ee", 0.95]} />
       <ambientLight intensity={0.42} />
       <directionalLight
-        position={[12, 22, 14]}
+        position={[floor.centerX + 14, 24, floor.centerZ + 16]}
         intensity={1.1}
         castShadow
         shadow-bias={-0.0004}
         shadow-mapSize={[2048, 2048]}
-        shadow-camera-left={-18}
-        shadow-camera-right={18}
-        shadow-camera-top={15}
-        shadow-camera-bottom={-15}
+        shadow-camera-left={-26}
+        shadow-camera-right={26}
+        shadow-camera-top={26}
+        shadow-camera-bottom={-26}
       />
       <directionalLight
-        position={[-10, 12, -8]}
+        position={[floor.centerX - 12, 12, floor.centerZ - 10]}
         intensity={0.32}
         color="#e0e7ff"
       />
 
-      {/* Bright Light-Gray Architectural Floor */}
+      {/* Dynamic Architectural Floor */}
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
-        position={[0, 0, 0]}
+        position={[floor.centerX, 0, floor.centerZ]}
         receiveShadow
         onClick={handleFloorClick}
       >
-        <planeGeometry args={[28, 20]} />
+        <planeGeometry args={[floor.width, floor.depth]} />
         <meshStandardMaterial color="#eef2f7" roughness={0.88} />
       </mesh>
-      <gridHelper args={[28, 28, "#cbd5e1", "#dde4ee"]} position={[0, 0.01, 0]} />
+      <gridHelper
+        args={[gridSpan, gridSpan, "#cbd5e1", "#dde4ee"]}
+        position={[floor.centerX, 0.01, floor.centerZ]}
+      />
 
-      {/* Clean White Architectural Walls with Soft Gray Baseboard */}
-      {/* North Feature Wall (tall enough for Poster Frame + Whiteboard + Projection Screen) */}
-      <mesh position={[0, 2.1, -10.05]} receiveShadow>
-        <boxGeometry args={[28.5, 4.2, 0.28]} />
+      {/* Clean White Dynamic Perimeter Walls */}
+      {/* North Feature Wall */}
+      <mesh position={[floor.centerX, 2.1, floor.minZ - 0.14]} receiveShadow>
+        <boxGeometry args={[floor.width + 0.56, 4.2, 0.28]} />
         <meshStandardMaterial color="#ffffff" roughness={0.85} />
       </mesh>
-      <mesh position={[0, 0.14, -9.89]}>
-        <boxGeometry args={[28.2, 0.28, 0.06]} />
+      <mesh position={[floor.centerX, 0.14, floor.minZ + 0.02]}>
+        <boxGeometry args={[floor.width, 0.28, 0.06]} />
         <meshStandardMaterial color="#cbd5e1" roughness={0.6} />
       </mesh>
-      {/* Left & Right Perimeter Low Walls */}
-      <mesh position={[-14.05, 0.75, 0]} receiveShadow>
-        <boxGeometry args={[0.28, 1.5, 20.2]} />
+      {/* West Wall */}
+      <mesh position={[floor.minX - 0.14, 0.8, floor.centerZ]} receiveShadow>
+        <boxGeometry args={[0.28, 1.6, floor.depth]} />
         <meshStandardMaterial color="#f8fafc" roughness={0.85} />
       </mesh>
-      <mesh position={[-13.89, 0.12, 0]}>
-        <boxGeometry args={[0.06, 0.24, 20]} />
-        <meshStandardMaterial color="#cbd5e1" roughness={0.6} />
-      </mesh>
-      <mesh position={[14.05, 0.75, 0]} receiveShadow>
-        <boxGeometry args={[0.28, 1.5, 20.2]} />
-        <meshStandardMaterial color="#f8fafc" roughness={0.85} />
-      </mesh>
-      <mesh position={[13.89, 0.12, 0]}>
-        <boxGeometry args={[0.06, 0.24, 20]} />
-        <meshStandardMaterial color="#cbd5e1" roughness={0.6} />
+      {/* East Wall (tall to frame Owner Office + Meeting Room Door cleanly) */}
+      <mesh position={[floor.maxX + 0.14, 1.85, floor.centerZ]} receiveShadow>
+        <boxGeometry args={[0.28, 3.7, floor.depth]} />
+        <meshStandardMaterial color="#ffffff" roughness={0.85} />
       </mesh>
 
-      {/* --- NORTH FEATURE WALL: Left Company Poster Frame + Right Editable Whiteboard --- */}
+      {/* North Feature Wall: Left Company Poster + Right Editable Whiteboard */}
       <CompanyPosterWall3D
+        x={northWall.posterX}
+        z={northWall.z}
         workspaceName={workspaceName}
         posterUrl={posterUrl}
       />
-      <OfficeWhiteboard3D whiteboardText={whiteboardText} />
-
-      {/* Clickable 3D Wardrobe Cabinet in Northwest Corner */}
-      <WardrobeCabinet3D
-        hideHtmlOverlays={hideHtmlOverlays}
-        onClick={onClickWardrobe}
+      <OfficeWhiteboard3D
+        x={northWall.whiteboardX}
+        z={northWall.z}
+        whiteboardText={whiteboardText}
       />
 
-      {/* --- ZONE 1: 10 Dedicated Workstations --- */}
-      <mesh
-        position={[-4.0, 0.015, -2.9]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        receiveShadow
-      >
-        <planeGeometry args={[16.2, 9.8]} />
-        <meshStandardMaterial color="#e5ecf4" roughness={0.92} />
-      </mesh>
+      {/* Department Floor Zone Bands */}
+      {layout.departments.map((band) => (
+        <DepartmentZoneBand3D key={band.name} band={band} />
+      ))}
 
-      {SEAT_ANCHORS.map((anchor) => {
-        const occ = occupantBySeat.get(anchor.id);
-        return (
-          <DeskUnit
-            key={anchor.id}
-            anchor={anchor}
-            occupant={occ}
-            isMine={occ?.id === currentMember.id}
-            hideHtmlOverlays={hideHtmlOverlays}
-            onClickDesk={onClickDesk}
-          />
-        );
-      })}
+      {/* Private Glass-Walled Owner Office */}
+      <OwnerPrivateOffice3D layout={layout} />
 
-      {/* --- ZONE 2: Shared Lounge Buffer Area --- */}
+      {/* East-Wall Prominent 3D Meeting Room Door */}
+      <MeetingRoomDoor3D
+        layout={layout}
+        activeMeetingCount={activeMeetingCount}
+        hideHtmlOverlays={hideHtmlOverlays}
+        onClickDoor={onTriggerMeetingDoor}
+      />
+
+      {/* Dynamic Desks (Owner Executive + 2x Perpendicular Manager + Employee + Empty Seats) */}
+      {layout.desks.map((desk) => (
+        <DeskUnit3D
+          key={desk.key}
+          desk={desk}
+          isMine={desk.member?.id === currentMember.id}
+          hideHtmlOverlays={hideHtmlOverlays}
+          onClickDesk={onClickDesk}
+        />
+      ))}
+
+      {/* Dynamic Shared Lounge Buffer Area (South of Departments) */}
       <group>
         <mesh
-          position={[
-            (LOUNGE_BOUNDS.minX + LOUNGE_BOUNDS.maxX) / 2,
-            0.02,
-            (LOUNGE_BOUNDS.minZ + LOUNGE_BOUNDS.maxZ) / 2,
-          ]}
+          position={[loungeCenterX, 0.02, loungeCenterZ]}
           rotation={[-Math.PI / 2, 0, 0]}
           receiveShadow
         >
-          <planeGeometry
-            args={[
-              LOUNGE_BOUNDS.maxX - LOUNGE_BOUNDS.minX,
-              LOUNGE_BOUNDS.maxZ - LOUNGE_BOUNDS.minZ,
-            ]}
-          />
+          <planeGeometry args={[loungeW, loungeD]} />
           <meshStandardMaterial color="#d8efe8" roughness={0.9} />
         </mesh>
 
-        {/* Lounge Sofas */}
-        <mesh position={[-9.5, 0.35, 7.6]} castShadow receiveShadow>
+        {/* Lounge Sofa */}
+        <mesh
+          position={[lounge.minX + 2.6, 0.35, lounge.maxZ - 1.2]}
+          castShadow
+          receiveShadow
+        >
           <boxGeometry args={[3.4, 0.55, 1.0]} />
           <meshStandardMaterial color="#0f766e" roughness={0.75} />
         </mesh>
-        <mesh position={[-9.5, 0.72, 8.0]} castShadow>
+        <mesh
+          position={[lounge.minX + 2.6, 0.72, lounge.maxZ - 0.8]}
+          castShadow
+        >
           <boxGeometry args={[3.4, 0.5, 0.22]} />
           <meshStandardMaterial color="#115e59" roughness={0.75} />
         </mesh>
 
-        {/* Light Oak Cafe Round Tables */}
-        {[
-          [-5.2, 6.2],
-          [-1.2, 6.2],
-        ].map(([tx, tz], idx) => (
-          <group key={idx} position={[tx, 0, tz]}>
+        {/* Cafe Round Tables */}
+        {[loungeCenterX - 1.2, loungeCenterX + 2.4].map((tx, idx) => (
+          <group key={idx} position={[tx, 0, loungeCenterZ]}>
             <mesh position={[0, 0.72, 0]} castShadow receiveShadow>
               <cylinderGeometry args={[0.9, 0.9, 0.08, 24]} />
               <meshStandardMaterial color="#d4a373" roughness={0.55} />
@@ -1216,20 +1289,27 @@ function OfficeWorld({
           </group>
         ))}
 
-        {/* Marble & Oak Coffee Bar Counter */}
-        <mesh position={[1.8, 0.5, 7.5]} castShadow receiveShadow>
+        {/* Marble & Oak Coffee Bar */}
+        <mesh
+          position={[lounge.maxX - 1.8, 0.5, lounge.maxZ - 1.3]}
+          castShadow
+          receiveShadow
+        >
           <boxGeometry args={[2.2, 0.96, 0.9]} />
           <meshStandardMaterial color="#f8fafc" roughness={0.45} />
         </mesh>
-        <mesh position={[1.8, 1.01, 7.5]} castShadow>
+        <mesh
+          position={[lounge.maxX - 1.8, 1.01, lounge.maxZ - 1.3]}
+          castShadow
+        >
           <boxGeometry args={[2.26, 0.08, 0.96]} />
           <meshStandardMaterial color="#c89f72" roughness={0.5} />
         </mesh>
 
         {/* Potted Plants */}
         {[
-          [-12.0, 8.2],
-          [3.0, 4.0],
+          [lounge.minX + 0.65, lounge.maxZ - 0.75],
+          [lounge.maxX - 0.65, lounge.minZ + 0.75],
         ].map(([px, pz], idx) => (
           <group key={idx} position={[px, 0, pz]}>
             <mesh position={[0, 0.25, 0]} castShadow>
@@ -1244,72 +1324,6 @@ function OfficeWorld({
         ))}
       </group>
 
-      {/* --- ZONE 3: Meeting Room + Virtual Projection Screen --- */}
-      <group>
-        <mesh
-          position={[
-            (MEETING_ROOM_BOUNDS.minX + MEETING_ROOM_BOUNDS.maxX) / 2,
-            0.02,
-            (MEETING_ROOM_BOUNDS.minZ + MEETING_ROOM_BOUNDS.maxZ) / 2,
-          ]}
-          rotation={[-Math.PI / 2, 0, 0]}
-          receiveShadow
-        >
-          <planeGeometry
-            args={[
-              MEETING_ROOM_BOUNDS.maxX - MEETING_ROOM_BOUNDS.minX,
-              MEETING_ROOM_BOUNDS.maxZ - MEETING_ROOM_BOUNDS.minZ,
-            ]}
-          />
-          <meshStandardMaterial color="#dce8f6" roughness={0.88} />
-        </mesh>
-
-        {/* Frosted Glass Partition Walls with Aluminum Frame */}
-        <mesh position={[4.9, 1.25, -5.0]}>
-          <boxGeometry args={[0.1, 2.5, 7.6]} />
-          <meshStandardMaterial
-            color="#38bdf8"
-            transparent
-            opacity={0.22}
-            roughness={0.15}
-          />
-        </mesh>
-        <mesh position={[4.9, 2.52, -5.0]}>
-          <boxGeometry args={[0.14, 0.08, 7.64]} />
-          <meshStandardMaterial color="#64748b" metalness={0.4} />
-        </mesh>
-        <mesh position={[4.9, 1.25, 5.4]}>
-          <boxGeometry args={[0.1, 2.5, 7.0]} />
-          <meshStandardMaterial
-            color="#38bdf8"
-            transparent
-            opacity={0.22}
-            roughness={0.15}
-          />
-        </mesh>
-        <mesh position={[4.9, 2.52, 5.4]}>
-          <boxGeometry args={[0.14, 0.08, 7.04]} />
-          <meshStandardMaterial color="#64748b" metalness={0.4} />
-        </mesh>
-
-        {/* Bright Architectural Conference Table */}
-        <mesh position={[9.1, 0.76, -1.2]} castShadow receiveShadow>
-          <boxGeometry args={[3.4, 0.1, 7.2]} />
-          <meshStandardMaterial color="#f8fafc" roughness={0.35} />
-        </mesh>
-        <mesh position={[9.1, 0.38, -3.6]} castShadow>
-          <boxGeometry args={[1.8, 0.74, 0.28]} />
-          <meshStandardMaterial color="#334155" />
-        </mesh>
-        <mesh position={[9.1, 0.38, 1.2]} castShadow>
-          <boxGeometry args={[1.8, 0.74, 0.28]} />
-          <meshStandardMaterial color="#334155" />
-        </mesh>
-
-        {/* Live 3D Virtual Projection Screen */}
-        <ProjectionScreen3D stream={activeProjectionStream} />
-      </group>
-
       {/* Floor Click Target Ripple */}
       {clickMarker && (
         <mesh
@@ -1322,7 +1336,7 @@ function OfficeWorld({
       )}
 
       {/* Current User 3-Tier Avatar */}
-      <AvatarMesh
+      <AvatarMesh3D
         x={myPosition[0]}
         z={myPosition[1]}
         displayName={currentMember.display_name}
@@ -1335,11 +1349,11 @@ function OfficeWorld({
         hideHtmlOverlays={hideHtmlOverlays}
       />
 
-      {/* Online Colleagues 3-Tier Avatars */}
-      {otherPeers.map((peer) => {
+      {/* Online Main-Office Colleagues 3-Tier Avatars */}
+      {otherMainOfficePeers.map((peer) => {
         const mem = memberById.get(peer.memberId);
         return (
-          <AvatarMesh
+          <AvatarMesh3D
             key={peer.memberId}
             x={peer.x}
             z={peer.z}
@@ -1347,7 +1361,10 @@ function OfficeWorld({
             role={mem?.role ?? peer.role}
             jobTitle={mem?.job_title || peer.jobTitle}
             outfitColor={
-              peer.outfitColor || mem?.outfit_color || peer.avatarColor || "#3b82f6"
+              peer.outfitColor ||
+              mem?.outfit_color ||
+              peer.avatarColor ||
+              "#3b82f6"
             }
             statusNote={peer.statusNote}
             isDnd={peer.isDnd}
@@ -1358,27 +1375,31 @@ function OfficeWorld({
         );
       })}
 
-      {/* Isometric Top-Down Orbit Camera */}
+      {/* Isometric Orbit Camera centered on dynamic floor */}
       <OrbitControls
         enableDamping
         dampingFactor={0.08}
         maxPolarAngle={Math.PI / 2.25}
         minPolarAngle={0.35}
         minDistance={8}
-        maxDistance={32}
-        target={[0, 0, 0]}
+        maxDistance={46}
+        target={[floor.centerX, 0, floor.centerZ - 1]}
       />
     </>
   );
 }
 
 export function OfficeScene3D(props: OfficeScene3DProps) {
+  const { floor } = props.layout;
   return (
     <div className="relative z-0 h-full w-full isolate">
       <Canvas
         shadows
         dpr={[1, 1.75]}
-        camera={{ position: [0, 16.5, 17.5], fov: 42 }}
+        camera={{
+          position: [floor.centerX, 18.5, floor.centerZ + 20],
+          fov: 42,
+        }}
       >
         <OfficeWorld {...props} />
       </Canvas>

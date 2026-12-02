@@ -4,6 +4,28 @@ export type DesktopNotificationPermission =
   | NotificationPermission
   | "unsupported";
 
+const NOTIF_ENABLED_KEY = "vo_desktop_notif_enabled";
+
+export function getNotificationUserEnabled(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const val = window.localStorage.getItem(NOTIF_ENABLED_KEY);
+    if (val === null) return true;
+    return val === "true";
+  } catch {
+    return true;
+  }
+}
+
+export function setNotificationUserEnabled(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(NOTIF_ENABLED_KEY, String(enabled));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
@@ -165,7 +187,11 @@ export function sendDesktopMessageNotification(params: {
   tag: string;
   onClick: () => void;
 }): Notification | null {
-  if (!isNotificationSupported() || Notification.permission !== "granted") {
+  if (
+    !isNotificationSupported() ||
+    Notification.permission !== "granted" ||
+    !getNotificationUserEnabled()
+  ) {
     return null;
   }
   try {
@@ -191,7 +217,11 @@ export function sendDesktopCallNotification(params: {
   callerMemberId: string;
   onClick: () => void;
 }): Notification | null {
-  if (!isNotificationSupported() || Notification.permission !== "granted") {
+  if (
+    !isNotificationSupported() ||
+    Notification.permission !== "granted" ||
+    !getNotificationUserEnabled()
+  ) {
     return null;
   }
   try {
