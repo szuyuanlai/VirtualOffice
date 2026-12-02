@@ -16,6 +16,8 @@ interface UseOfficePresenceParams {
   authAvatarUrl?: string | null;
   outfitColor: string;
   customModelUrl?: string | null;
+  idleAnimName?: string | null;
+  moveAnimName?: string | null;
   isClockedIn: boolean;
   position: [number, number];
   zone: OfficeZone;
@@ -34,6 +36,8 @@ export function useOfficePresence({
   authAvatarUrl = null,
   outfitColor,
   customModelUrl = null,
+  idleAnimName = null,
+  moveAnimName = null,
   isClockedIn,
   position,
   zone,
@@ -69,6 +73,8 @@ export function useOfficePresence({
       avatarColor: currentMember.profiles?.avatar_color ?? "#6366f1",
       outfitColor: outfitColor || currentMember.outfit_color || "#3b82f6",
       customModelUrl: customModelUrl ?? currentMember.custom_model_url ?? null,
+      idleAnimName: idleAnimName ?? currentMember.idle_anim_name ?? null,
+      moveAnimName: moveAnimName ?? currentMember.move_anim_name ?? null,
       jobTitle: currentMember.job_title ?? "",
       department: currentMember.department ?? "綜合部",
       role: currentMember.role,
@@ -95,8 +101,12 @@ export function useOfficePresence({
     currentMember.id,
     currentMember.job_title,
     currentMember.custom_model_url,
+    currentMember.idle_anim_name,
+    currentMember.move_anim_name,
     currentMember.outfit_color,
     customModelUrl,
+    idleAnimName,
+    moveAnimName,
     currentMember.profiles?.avatar_color,
     currentMember.profiles?.avatar_url,
     currentMember.role,

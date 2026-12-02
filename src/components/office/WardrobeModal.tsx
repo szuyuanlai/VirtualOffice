@@ -1,28 +1,46 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
 import { formatRoleLabel, formatSupabaseError } from "@/lib/format";
 import {
+  ANIM_NONE_SENTINEL,
+  classifyAvatarClips,
   inspectGlbAnimationsFromFile,
-  inspectGlbAnimationsFromUrl,
-  type ClassifiedAvatarClips,
 } from "@/lib/glb-inspector";
 import type { MemberRole } from "@/types/database";
 import {
   Box,
   Check,
   Crown,
+  Footprints,
   Loader2,
   Palette,
   RotateCcw,
+  Save,
   Shield,
   Shirt,
+  SlidersHorizontal,
   Sparkles,
   Upload,
   User,
   X,
 } from "lucide-react";
+
+const WardrobeModelPreview3D = dynamic(
+  () =>
+    import("./WardrobeModelPreview3D").then((m) => m.WardrobeModelPreview3D),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-950 text-slate-400">
+        <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+        <span className="text-[11px]">正在載入 3D 模型與動作清單...</span>
+      </div>
+    ),
+  }
+);
 
 const OUTFIT_PRESETS = [
   { name: "科技藍", hex: "#3b82f6" },
@@ -39,7 +57,7 @@ const OUTFIT_PRESETS = [
   { name: "珊瑚紅", hex: "#f43f5e" },
 ];
 
-const MAX_GLB_BYTES = 15 * 1024 * 1024; // 15MB
+const MAX_GLB_BYTES = 50 * 1024 * 1024; // 50MB (matches Supabase Storage Free tier)
 
 interface WardrobeModalProps {
   workspaceId: string;
@@ -48,9 +66,15 @@ interface WardrobeModalProps {
   displayName: string;
   currentColor: string;
   currentModelUrl?: string | null;
+  currentIdleAnim?: string | null;
+  currentMoveAnim?: string | null;
   onClose: () => void;
   onSaveColor: (newColor: string) => Promise<void>;
-  onSaveCustomModel: (modelUrl: string | null) => Promise<void>;
+  onSaveCustomModel: (
+    modelUrl: string | null,
+    idleAnimName?: string | null,
+    moveAnimName?: string | null
+  ) => Promise<void>;
 }
 
 export function WardrobeModal({
@@ -60,6 +84,8 @@ export function WardrobeModal({
   displayName,
   currentColor,
   currentModelUrl = null,
+  currentIdleAnim = null,
+  currentMoveAnim = null,
   onClose,
   onSaveColor,
   onSaveCustomModel,
@@ -70,16 +96,37 @@ export function WardrobeModal({
   );
   const [saving, setSaving] = useState(false);
 
-  // Custom 3D `.glb` Model Upload & Animation Detection state
+  // Custom 3D `.glb` Model Upload & Animation Selection state
   const [modelUrl, setModelUrl] = useState<string | null>(currentModelUrl);
   const [uploadingModel, setUploadingModel] = useState(false);
   const [uploadStage, setUploadStage] = useState<string | null>(null);
-  const [inspectingModel, setInspectingModel] = useState(false);
-  const [clipInfo, setClipInfo] = useState<ClassifiedAvatarClips | null>(null);
+  const [loadingClips, setLoadingClips] = useState(Boolean(currentModelUrl));
+  const [clipNames, setClipNames] = useState<string[]>([]);
+  const [previewMode, setPreviewMode] = useState<"idle" | "move">("idle");
+
+  // User-selected Idle & Move animation clip names (supports ANIM_NONE_SENTINEL)
+  const [selectedIdleAnim, setSelectedIdleAnim] = useState<string | null>(
+    currentIdleAnim ?? null
+  );
+  const [selectedMoveAnim, setSelectedMoveAnim] = useState<string | null>(
+    currentMoveAnim ?? null
+  );
+  const [savedIdleAnim, setSavedIdleAnim] = useState<string | null>(
+    currentIdleAnim ?? null
+  );
+  const [savedMoveAnim, setSavedMoveAnim] = useState<string | null>(
+    currentMoveAnim ?? null
+  );
+  const [savingAnims, setSavingAnims] = useState(false);
   const [resettingModel, setResettingModel] = useState(false);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const autoDetected = useMemo(
+    () => classifyAvatarClips(clipNames),
+    [clipNames]
+  );
 
   const roleStyleDescription =
     role === "owner"
@@ -88,38 +135,105 @@ export function WardrobeModal({
       ? "部門主管造型：有領白襯衫＋層次西裝背心＋胸前銀色主管識別徽章"
       : "一般員工造型：簡約圓領休閒上衣＋俐落深色長褲";
 
-  // Automatically inspect existing `.glb` model animations when opening Wardrobe
-  useEffect(() => {
-    let cancelled = false;
-    if (!currentModelUrl) {
-      setClipInfo(null);
-      return;
-    }
-    setInspectingModel(true);
-    void inspectGlbAnimationsFromUrl(currentModelUrl)
-      .then((info) => {
-        if (!cancelled) setClipInfo(info);
-      })
-      .catch(() => {
-        if (!cancelled) setClipInfo(null);
-      })
-      .finally(() => {
-        if (!cancelled) setInspectingModel(false);
-      });
+  // Triggered when `WardrobeModelPreview3D` finishes reading `animations` via `useGLTF`
+  const handleAnimationsLoaded = useCallback((names: string[]) => {
+    setClipNames(names);
+    setLoadingClips(false);
+    const detected = classifyAvatarClips(names);
+    const nameSet = new Set(names);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [currentModelUrl]);
+    setSelectedIdleAnim((prev) => {
+      if (prev === ANIM_NONE_SENTINEL) return ANIM_NONE_SENTINEL;
+      if (prev && nameSet.has(prev)) return prev;
+      return detected.idleClip ?? (names.length > 0 ? ANIM_NONE_SENTINEL : null);
+    });
+
+    setSelectedMoveAnim((prev) => {
+      if (prev === ANIM_NONE_SENTINEL) return ANIM_NONE_SENTINEL;
+      if (prev && nameSet.has(prev)) return prev;
+      return detected.moveClip ?? (names.length > 0 ? ANIM_NONE_SENTINEL : null);
+    });
+  }, []);
+
+  const handlePreviewLoadError = useCallback((msg: string) => {
+    setLoadingClips(false);
+    setError(msg);
+  }, []);
+
+  const animSelectionDirty = useMemo(() => {
+    if (!modelUrl || clipNames.length === 0) return false;
+    const normSavedIdle =
+      savedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL;
+    const normSavedMove =
+      savedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL;
+    const normCurrIdle =
+      selectedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL;
+    const normCurrMove =
+      selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL;
+    return normCurrIdle !== normSavedIdle || normCurrMove !== normSavedMove;
+  }, [
+    autoDetected.idleClip,
+    autoDetected.moveClip,
+    clipNames.length,
+    modelUrl,
+    savedIdleAnim,
+    savedMoveAnim,
+    selectedIdleAnim,
+    selectedMoveAnim,
+  ]);
+
+  async function handleSaveAnimationsOnly() {
+    if (!modelUrl || savingAnims) return;
+    setSavingAnims(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const nextIdle =
+        clipNames.length > 0
+          ? selectedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL
+          : null;
+      const nextMove =
+        clipNames.length > 0
+          ? selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL
+          : null;
+      await onSaveCustomModel(modelUrl, nextIdle, nextMove);
+      setSavedIdleAnim(nextIdle);
+      setSavedMoveAnim(nextMove);
+      setNotice("已儲存閒置與移動動作設定，全辦公室成員畫面即時同步更新！");
+    } catch (err) {
+      setError(
+        formatSupabaseError(
+          err,
+          "儲存動畫設定失敗，請確認已執行 supabase/update_office_v8.sql"
+        )
+      );
+    } finally {
+      setSavingAnims(false);
+    }
+  }
 
   async function handleSave() {
     setSaving(true);
     setError(null);
     try {
       await onSaveColor(selectedColor);
+      if (modelUrl && clipNames.length > 0 && animSelectionDirty) {
+        const nextIdle =
+          selectedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL;
+        const nextMove =
+          selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL;
+        await onSaveCustomModel(modelUrl, nextIdle, nextMove);
+        setSavedIdleAnim(nextIdle);
+        setSavedMoveAnim(nextMove);
+      }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "儲存服裝顏色失敗");
+      setError(
+        formatSupabaseError(
+          err,
+          "儲存更衣室設定失敗，請確認已執行 supabase/update_office_v8.sql"
+        )
+      );
     } finally {
       setSaving(false);
     }
@@ -137,19 +251,19 @@ export function WardrobeModal({
       return;
     }
     if (file.size > MAX_GLB_BYTES) {
-      setError("模型檔案不可超過 15 MB，請壓縮後重新上傳");
+      setError("模型檔案不可超過 50 MB，請壓縮後重新上傳");
       e.target.value = "";
       return;
     }
 
     setUploadingModel(true);
-    setUploadStage("正在解析 .glb 檔案並偵測內建動作...");
+    setUploadStage("正在解析 .glb 檔案並讀取內建動畫清單...");
     try {
       // 1. Validate & inspect `.glb` animations right in the browser before uploading
       const detected = await inspectGlbAnimationsFromFile(file);
 
       // 2. Upload `.glb` to `workspace-assets/{workspaceId}/avatars/{userId}/...`
-      setUploadStage("正在上傳 3D 模型至雲端空間...");
+      setUploadStage("正在上傳 3D 模型至雲端空間（支援最大 50 MB）...");
       const storagePath = `${workspaceId}/avatars/${userId}/avatar-${Date.now()}.glb`;
       const { error: upErr } = await supabase.storage
         .from("workspace-assets")
@@ -164,20 +278,36 @@ export function WardrobeModal({
         .getPublicUrl(storagePath);
       const nextUrl = pub.publicUrl;
 
-      // 3. Persist custom_model_url to workspace_members & live Presence
+      const defaultIdle =
+        detected.idleClip ??
+        (detected.allNames.length > 0 ? ANIM_NONE_SENTINEL : null);
+      const defaultMove =
+        detected.moveClip ??
+        (detected.allNames.length > 0 ? ANIM_NONE_SENTINEL : null);
+
+      // 3. Persist custom_model_url + auto-detected idle/move clip names to DB & Presence
       setUploadStage("正在同步套用至大廳、老闆辦公室與會議室...");
-      await onSaveCustomModel(nextUrl);
+      await onSaveCustomModel(nextUrl, defaultIdle, defaultMove);
 
       setModelUrl(nextUrl);
-      setClipInfo(detected);
+      setClipNames(detected.allNames);
+      setLoadingClips(true);
+      setSelectedIdleAnim(defaultIdle);
+      setSelectedMoveAnim(defaultMove);
+      setSavedIdleAnim(defaultIdle);
+      setSavedMoveAnim(defaultMove);
+      setPreviewMode(detected.moveClip ? "move" : "idle");
+
       setNotice(
-        "自訂 3D 模型已上傳並自動統一角色高度，全辦公室成員畫面即時同步更新！"
+        detected.allNames.length > 0
+          ? `模型已上傳！共偵測到 ${detected.allNames.length} 個內建動畫，已自動配對動作，您可在下方下拉選單隨時調整並預覽。`
+          : "自訂 3D 模型已上傳（靜態模型，移動時套用基礎律動），全辦公室即時同步！"
       );
     } catch (err) {
       setError(
         formatSupabaseError(
           err,
-          "上傳自訂 3D 模型失敗，請確認已執行 supabase/update_office_v7.sql"
+          "上傳自訂 3D 模型失敗，請確認已執行 supabase/update_office_v8.sql"
         )
       );
     } finally {
@@ -193,9 +323,14 @@ export function WardrobeModal({
     setError(null);
     setNotice(null);
     try {
-      await onSaveCustomModel(null);
+      await onSaveCustomModel(null, null, null);
       setModelUrl(null);
-      setClipInfo(null);
+      setClipNames([]);
+      setLoadingClips(false);
+      setSelectedIdleAnim(null);
+      setSelectedMoveAnim(null);
+      setSavedIdleAnim(null);
+      setSavedMoveAnim(null);
       setNotice("已恢復系統預設 3D 角色造型！");
     } catch (err) {
       setError(formatSupabaseError(err, "恢復預設角色失敗"));
@@ -204,9 +339,14 @@ export function WardrobeModal({
     }
   }
 
+  const effectiveIdleValue =
+    selectedIdleAnim ?? autoDetected.idleClip ?? ANIM_NONE_SENTINEL;
+  const effectiveMoveValue =
+    selectedMoveAnim ?? autoDetected.moveClip ?? ANIM_NONE_SENTINEL;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md">
-      <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-700/80 bg-slate-900/95 shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-slate-700/80 bg-slate-900/95 shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
           <div className="flex items-center gap-2.5">
@@ -216,7 +356,7 @@ export function WardrobeModal({
             <div>
               <h2 className="text-base font-bold text-white">虛擬更衣室</h2>
               <p className="text-xs text-slate-400">
-                更換服裝配色或上傳個人專屬 .glb 3D 角色模型（全場景即時同步）
+                更換服裝配色、上傳個人專屬 .glb 3D 模型與指定閒置／跑步動畫（全場景即時同步）
               </p>
             </div>
           </div>
@@ -293,13 +433,13 @@ export function WardrobeModal({
                   : roleStyleDescription}
               </p>
               <div className="mt-1.5 font-mono text-[11px] text-slate-300">
-                目前服裝色碼：{selectedColor.toUpperCase()}
+                系統角色色碼：{selectedColor.toUpperCase()}
               </div>
             </div>
           </div>
 
-          {/* Section 1: Custom 3D Avatar Model (.glb) */}
-          <div className="space-y-3 rounded-2xl border border-indigo-500/30 bg-indigo-500/8 p-4">
+          {/* Section 1: Custom 3D Avatar Model (.glb) + Live 3D Preview + Animation Clip Dropdowns */}
+          <div className="space-y-3.5 rounded-2xl border border-indigo-500/30 bg-indigo-500/8 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-white">
                 <Box className="h-4 w-4 text-cyan-400" />
@@ -313,38 +453,168 @@ export function WardrobeModal({
             </div>
 
             <p className="text-[11px] leading-relaxed text-slate-400">
-              支援 <span className="font-mono text-cyan-300">.glb</span> 格式（上限 15 MB），系統將自動統一調整為標準角色高度、精準貼地，並自動偵測內建跑步／走路／待機動作。
+              支援 <span className="font-mono text-cyan-300">.glb</span> 格式（上限{" "}
+              <span className="font-semibold text-cyan-200">50 MB</span>
+              ），系統會自動標準化角色高度、相容遊戲解包動畫前綴（如{" "}
+              <span className="font-mono text-slate-300">Cafe_Idle</span>、
+              <span className="font-mono text-slate-300">Move_Ingame</span>
+              ），並可手動指定閒置與移動姿勢。
             </p>
 
-            {/* Upload Progress / Animation Detection Badge */}
+            {/* Upload Progress */}
             {uploadingModel && uploadStage && (
               <div className="flex items-center gap-2 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-200">
-                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 <span>{uploadStage}</span>
               </div>
             )}
 
+            {/* Live Interactive 3D Preview + Animation Selection Dropdowns */}
             {modelUrl && !uploadingModel && (
-              <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-[11px]">
-                {inspectingModel ? (
-                  <span className="inline-flex items-center gap-1.5 text-slate-400">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    正在偵測模型內建動畫片段...
-                  </span>
-                ) : clipInfo?.hasBuiltInAnimation ? (
-                  <div className="space-y-0.5 text-emerald-300">
-                    <div className="font-semibold">
-                      ✅ 已偵測到內建動作（將自動於移動時播放）
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-3">
+                {/* Interactive Mini 3D Preview Canvas */}
+                <div className="relative h-48 w-full overflow-hidden rounded-xl border border-slate-800/90">
+                  <WardrobeModelPreview3D
+                    url={modelUrl}
+                    previewMode={previewMode}
+                    idleAnimName={effectiveIdleValue}
+                    moveAnimName={effectiveMoveValue}
+                    onAnimationsLoaded={handleAnimationsLoaded}
+                    onLoadError={handlePreviewLoadError}
+                  />
+
+                  {/* Preview Mode Switcher Pills */}
+                  <div className="absolute bottom-2 left-2 flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950/85 p-1 backdrop-blur-md">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode("idle")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-semibold transition ${
+                        previewMode === "idle"
+                          ? "bg-indigo-600 text-white shadow"
+                          : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                      }`}
+                    >
+                      <User className="h-3 w-3" />
+                      預覽閒置
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode("move")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-semibold transition ${
+                        previewMode === "move"
+                          ? "bg-cyan-600 text-white shadow"
+                          : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                      }`}
+                    >
+                      <Footprints className="h-3 w-3" />
+                      預覽移動
+                    </button>
+                  </div>
+
+                  <div className="pointer-events-none absolute top-2 right-2 rounded-lg bg-slate-950/75 px-2 py-0.5 text-[10px] text-slate-300 backdrop-blur">
+                    拖曳可 360° 旋轉檢視
+                  </div>
+                </div>
+
+                {/* Animation Clip Inspector & Manual Override Dropdowns */}
+                {loadingClips ? (
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                    <span>正在透過 3D 引擎讀取模型內建動畫清單...</span>
+                  </div>
+                ) : clipNames.length > 0 ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        <span>
+                          已讀取 {clipNames.length} 個內建動畫（可手動指定動作）
+                        </span>
+                      </div>
+                      {animSelectionDirty && (
+                        <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                          尚未儲存
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[10px] text-slate-400">
-                      {clipInfo.moveClip ? `移動：${clipInfo.moveClip}` : ""}
-                      {clipInfo.moveClip && clipInfo.idleClip ? " · " : ""}
-                      {clipInfo.idleClip ? `待機：${clipInfo.idleClip}` : ""}
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {/* Idle Animation Selector */}
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] font-medium text-slate-300">
+                          閒置姿勢（Idle 動畫）
+                        </span>
+                        <select
+                          value={effectiveIdleValue}
+                          onChange={(e) => {
+                            setSelectedIdleAnim(e.target.value);
+                            setPreviewMode("idle");
+                          }}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none transition focus:border-indigo-400"
+                        >
+                          <option value={ANIM_NONE_SENTINEL}>
+                            無 / 靜止站立
+                          </option>
+                          {clipNames.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                              {autoDetected.idleClip === name
+                                ? " （自動偵測）"
+                                : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      {/* Move Animation Selector */}
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] font-medium text-slate-300">
+                          跑步／移動姿勢（Move 動畫）
+                        </span>
+                        <select
+                          value={effectiveMoveValue}
+                          onChange={(e) => {
+                            setSelectedMoveAnim(e.target.value);
+                            setPreviewMode("move");
+                          }}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none transition focus:border-cyan-400"
+                        >
+                          {clipNames.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                              {autoDetected.moveClip === name
+                                ? " （自動偵測）"
+                                : ""}
+                            </option>
+                          ))}
+                          <option value={ANIM_NONE_SENTINEL}>
+                            無 / 基礎律動（上下微彈跳）
+                          </option>
+                        </select>
+                      </label>
                     </div>
+
+                    {animSelectionDirty && (
+                      <div className="flex justify-end pt-0.5">
+                        <button
+                          type="button"
+                          disabled={savingAnims}
+                          onClick={() => void handleSaveAnimationsOnly()}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                        >
+                          {savingAnims ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Save className="h-3.5 w-3.5" />
+                          )}
+                          <span>即時套用動作設定</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
-                  <div className="font-medium text-sky-300">
-                    ℹ️ 靜態模型（移動時套用基礎律動）
+                  <div className="text-[11px] font-medium text-sky-300">
+                    ℹ️ 靜態模型（此檔案無內建骨架動畫，移動時自動套用基礎律動）
                   </div>
                 )}
               </div>
@@ -456,12 +726,12 @@ export function WardrobeModal({
             </button>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || uploadingModel || savingAnims}
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>套用服裝顏色</span>
+              <span>儲存並套用設定</span>
             </button>
           </div>
         </div>

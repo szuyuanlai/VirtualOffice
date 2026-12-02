@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS public.workspace_members (
   job_title TEXT NOT NULL DEFAULT '',
   outfit_color TEXT NOT NULL DEFAULT '#3b82f6',
   custom_model_url TEXT,
+  idle_anim_name TEXT,
+  move_anim_name TEXT,
   sticky_note TEXT NOT NULL DEFAULT '',
   status_note TEXT NOT NULL DEFAULT '在線工作中',
   is_dnd BOOLEAN NOT NULL DEFAULT FALSE,

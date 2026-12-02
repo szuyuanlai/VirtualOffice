@@ -222,6 +222,12 @@ export function OfficeWorkspace({
   const [myCustomModelUrl, setMyCustomModelUrl] = useState<string | null>(
     initialCurrentMember.custom_model_url ?? null
   );
+  const [myIdleAnimName, setMyIdleAnimName] = useState<string | null>(
+    initialCurrentMember.idle_anim_name ?? null
+  );
+  const [myMoveAnimName, setMyMoveAnimName] = useState<string | null>(
+    initialCurrentMember.move_anim_name ?? null
+  );
 
   // East-Wall Anonymous Sticky Notes Board State
   const [wallStickyNotes, setWallStickyNotes] = useState<WallStickyNote[]>([]);
@@ -349,6 +355,8 @@ export function OfficeWorkspace({
     authAvatarUrl,
     outfitColor: myOutfitColor,
     customModelUrl: myCustomModelUrl,
+    idleAnimName: myIdleAnimName,
+    moveAnimName: myMoveAnimName,
     isClockedIn: isClockedIn && !isLoggingOut,
     position: activeMeetingRoom ? myMeetingPos : myPosition,
     zone: currentZone,
@@ -506,6 +514,8 @@ export function OfficeWorkspace({
           avatarUrl: currentMember.profiles?.avatar_url || authAvatarUrl || null,
           outfitColor: myOutfitColor,
           customModelUrl: myCustomModelUrl,
+          idleAnimName: myIdleAnimName,
+          moveAnimName: myMoveAnimName,
           seatId: currentMember.seat_id,
           x: myMeetingPos[0],
           z: myMeetingPos[1],
@@ -537,6 +547,8 @@ export function OfficeWorkspace({
     myMeetingPos,
     myMeetingSeatIndex,
     myCustomModelUrl,
+    myIdleAnimName,
+    myMoveAnimName,
     myOutfitColor,
     onlineList,
     statusNote,
@@ -591,6 +603,9 @@ export function OfficeWorkspace({
           return;
         }
         setCurrentMemberState(mine);
+        setMyCustomModelUrl(mine.custom_model_url ?? null);
+        setMyIdleAnimName(mine.idle_anim_name ?? null);
+        setMyMoveAnimName(mine.move_anim_name ?? null);
       }
     }
   }, [currentMember.id, router, supabase, webrtc, workspace.id]);
@@ -887,23 +902,55 @@ export function OfficeWorkspace({
     [currentMember.id, supabase]
   );
 
-  // Update custom 3D `.glb` model URL in DB & Realtime Presence
+  // Update custom 3D `.glb` model URL + Idle/Move animation overrides in DB & Realtime Presence
   const handleSaveCustomModel = useCallback(
-    async (modelUrl: string | null) => {
+    async (
+      modelUrl: string | null,
+      idleAnimName?: string | null,
+      moveAnimName?: string | null
+    ) => {
+      const nextIdle = modelUrl ? idleAnimName ?? null : null;
+      const nextMove = modelUrl ? moveAnimName ?? null : null;
+
       const { error } = await supabase
         .from("workspace_members")
-        .update({ custom_model_url: modelUrl })
+        .update({
+          custom_model_url: modelUrl,
+          idle_anim_name: nextIdle,
+          move_anim_name: nextMove,
+        })
         .eq("id", currentMember.id);
       if (error) {
-        throw new Error(formatSupabaseError(error, "更新自訂 3D 模型失敗"));
+        throw new Error(
+          formatSupabaseError(
+            error,
+            "更新自訂 3D 模型或動作設定失敗，請確認已執行 supabase/update_office_v8.sql"
+          )
+        );
       }
       setMyCustomModelUrl(modelUrl);
+      setMyIdleAnimName(nextIdle);
+      setMyMoveAnimName(nextMove);
       setCurrentMemberState((prev) =>
-        prev ? { ...prev, custom_model_url: modelUrl } : prev
+        prev
+          ? {
+              ...prev,
+              custom_model_url: modelUrl,
+              idle_anim_name: nextIdle,
+              move_anim_name: nextMove,
+            }
+          : prev
       );
       setAllMembers((prev) =>
         prev.map((m) =>
-          m.id === currentMember.id ? { ...m, custom_model_url: modelUrl } : m
+          m.id === currentMember.id
+            ? {
+                ...m,
+                custom_model_url: modelUrl,
+                idle_anim_name: nextIdle,
+                move_anim_name: nextMove,
+              }
+            : m
         )
       );
     },
@@ -1498,6 +1545,8 @@ export function OfficeWorkspace({
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
             myCustomModelUrl={myCustomModelUrl}
+            myIdleAnimName={myIdleAnimName}
+            myMoveAnimName={myMoveAnimName}
             mySeatIndex={myMeetingSeatIndex}
             myPosition={myMeetingPos}
             teleportSeq={meetingTeleportSeq}
@@ -1525,6 +1574,8 @@ export function OfficeWorkspace({
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
             myCustomModelUrl={myCustomModelUrl}
+            myIdleAnimName={myIdleAnimName}
+            myMoveAnimName={myMoveAnimName}
             statusNote={statusNote}
             isDnd={isDnd}
             hideHtmlOverlays={hasOpenModal}
@@ -1552,6 +1603,8 @@ export function OfficeWorkspace({
             currentMember={currentMember}
             myOutfitColor={myOutfitColor}
             myCustomModelUrl={myCustomModelUrl}
+            myIdleAnimName={myIdleAnimName}
+            myMoveAnimName={myMoveAnimName}
             activeMembers={activeMembers}
             myPosition={myPosition}
             teleportSeq={teleportSeq}
@@ -1773,7 +1826,7 @@ export function OfficeWorkspace({
         />
       )}
 
-      {/* Wardrobe Modal (Outfit Color + Custom 3D .glb Avatar Model — accessed via Bottom HUD) */}
+      {/* Wardrobe Modal (Outfit Color + Custom 3D .glb Avatar Model & Animation Selector — accessed via Bottom HUD) */}
       {wardrobeOpen && (
         <WardrobeModal
           workspaceId={workspaceState.id}
@@ -1782,6 +1835,8 @@ export function OfficeWorkspace({
           displayName={currentMember.display_name}
           currentColor={myOutfitColor}
           currentModelUrl={myCustomModelUrl}
+          currentIdleAnim={myIdleAnimName}
+          currentMoveAnim={myMoveAnimName}
           onClose={() => setWardrobeOpen(false)}
           onSaveColor={handleSaveOutfitColor}
           onSaveCustomModel={handleSaveCustomModel}

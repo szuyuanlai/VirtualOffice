@@ -12,13 +12,15 @@ import { useFrame } from "@react-three/fiber";
 import { useAnimations, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
-import { classifyAvatarClips } from "@/lib/glb-inspector";
+import { resolveEffectiveAvatarClips } from "@/lib/glb-inspector";
 
 export const CUSTOM_AVATAR_TARGET_HEIGHT = 1.65;
 const CUSTOM_AVATAR_MAX_WIDTH = 1.2;
 
 interface CustomAvatarMeshProps {
   url: string;
+  idleAnimName?: string | null;
+  moveAnimName?: string | null;
   isMoving?: boolean;
   isSeated?: boolean;
 }
@@ -33,6 +35,8 @@ interface CustomAvatarMeshProps {
  */
 export function CustomAvatarMesh({
   url,
+  idleAnimName = null,
+  moveAnimName = null,
   isMoving = false,
   isSeated = false,
 }: CustomAvatarMeshProps) {
@@ -80,7 +84,11 @@ export function CustomAvatarMesh({
   // Bind independent AnimationMixer to this instance's groupRef
   const { actions, names } = useAnimations(animations, groupRef);
 
-  const clipMap = useMemo(() => classifyAvatarClips(names), [names]);
+  // Resolve effective Idle & Move clips honoring user-selected Wardrobe overrides (or auto-detection fallback)
+  const clipMap = useMemo(
+    () => resolveEffectiveAvatarClips(names, idleAnimName, moveAnimName),
+    [idleAnimName, moveAnimName, names]
+  );
 
   // Mutable animation & movement tracking refs (zero React re-renders per frame!)
   const prevWorldPosRef = useRef<THREE.Vector3 | null>(null);
@@ -89,8 +97,11 @@ export function CustomAvatarMesh({
   const activeStateRef = useRef<"init" | "moving" | "idle">("init");
   const currentActionNameRef = useRef<string | null>(null);
 
-  // Reset animation machine cleanly when model URL or clip set changes
+  // Reset animation machine cleanly when model URL or chosen Idle/Move clip overrides change
   useEffect(() => {
+    Object.values(actions).forEach((act) => {
+      act?.stop();
+    });
     activeStateRef.current = "init";
     currentActionNameRef.current = null;
     prevWorldPosRef.current = null;
@@ -100,7 +111,7 @@ export function CustomAvatarMesh({
         act?.stop();
       });
     };
-  }, [actions, url]);
+  }, [actions, clipMap.idleClip, clipMap.moveClip, url]);
 
   useFrame((state, delta) => {
     const grp = groupRef.current;
@@ -143,8 +154,12 @@ export function CustomAvatarMesh({
           prevAction.fadeOut(0.2);
         }
         if (nextAction) {
-          nextAction.paused = false;
-          nextAction.reset().fadeIn(0.2).play();
+          if (prevAction !== nextAction || !nextAction.isRunning()) {
+            nextAction.paused = false;
+            nextAction.reset().fadeIn(0.2).play();
+          } else {
+            nextAction.paused = false;
+          }
         }
         currentActionNameRef.current = targetName;
         activeStateRef.current = nextState;
@@ -244,6 +259,8 @@ class ModelErrorBoundary extends Component<
  */
 export function SafeCustomAvatarMesh({
   url,
+  idleAnimName = null,
+  moveAnimName = null,
   isMoving = false,
   isSeated = false,
   fallback,
@@ -254,6 +271,8 @@ export function SafeCustomAvatarMesh({
         <CustomAvatarMesh
           key={url}
           url={url}
+          idleAnimName={idleAnimName}
+          moveAnimName={moveAnimName}
           isMoving={isMoving}
           isSeated={isSeated}
         />

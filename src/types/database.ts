@@ -110,6 +110,8 @@ export interface WorkspaceMember {
   job_title?: string;
   outfit_color?: string;
   custom_model_url?: string | null;
+  idle_anim_name?: string | null;
+  move_anim_name?: string | null;
   sticky_note: string;
   status_note: string;
   is_dnd: boolean;
@@ -209,6 +211,8 @@ export interface PresenceUserState {
   avatarColor: string;
   outfitColor: string;
   customModelUrl?: string | null;
+  idleAnimName?: string | null;
+  moveAnimName?: string | null;
   jobTitle: string;
   department: string;
   role: MemberRole;

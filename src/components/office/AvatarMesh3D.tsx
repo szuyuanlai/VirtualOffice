@@ -29,6 +29,8 @@ export interface AvatarMesh3DProps {
   jobTitle?: string;
   outfitColor: string;
   customModelUrl?: string | null;
+  idleAnimName?: string | null;
+  moveAnimName?: string | null;
   isMoving?: boolean;
   isSeated?: boolean;
   statusNote: string;
@@ -60,6 +62,8 @@ export function AvatarMesh3D({
   jobTitle,
   outfitColor,
   customModelUrl = null,
+  idleAnimName = null,
+  moveAnimName = null,
   isMoving = false,
   isSeated = false,
   statusNote,
@@ -387,6 +391,8 @@ export function AvatarMesh3D({
       {hasCustomModel && customModelUrl ? (
         <SafeCustomAvatarMesh
           url={customModelUrl}
+          idleAnimName={idleAnimName}
+          moveAnimName={moveAnimName}
           isMoving={isMoving}
           isSeated={isSeated}
           fallback={defaultAvatarBody}

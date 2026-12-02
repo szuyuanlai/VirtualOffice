@@ -54,6 +54,8 @@ export interface OfficeScene3DProps {
   currentMember: WorkspaceMember;
   myOutfitColor: string;
   myCustomModelUrl?: string | null;
+  myIdleAnimName?: string | null;
+  myMoveAnimName?: string | null;
   activeMembers: WorkspaceMember[];
   myPosition: [number, number];
   teleportSeq: number;
@@ -1804,6 +1806,8 @@ function OfficeWorld({
   currentMember,
   myOutfitColor,
   myCustomModelUrl = null,
+  myIdleAnimName = null,
+  myMoveAnimName = null,
   activeMembers,
   myPosition,
   teleportSeq,
@@ -2238,6 +2242,8 @@ function OfficeWorld({
         jobTitle={currentMember.job_title}
         outfitColor={myOutfitColor || currentMember.outfit_color || "#3b82f6"}
         customModelUrl={myCustomModelUrl ?? currentMember.custom_model_url ?? null}
+        idleAnimName={myIdleAnimName ?? currentMember.idle_anim_name ?? null}
+        moveAnimName={myMoveAnimName ?? currentMember.move_anim_name ?? null}
         isMoving={myIsMoving}
         statusNote={myPeer?.statusNote ?? currentMember.status_note}
         isDnd={myPeer?.isDnd ?? currentMember.is_dnd}
@@ -2264,6 +2270,8 @@ function OfficeWorld({
               "#3b82f6"
             }
             customModelUrl={peer.customModelUrl ?? mem?.custom_model_url ?? null}
+            idleAnimName={peer.idleAnimName ?? mem?.idle_anim_name ?? null}
+            moveAnimName={peer.moveAnimName ?? mem?.move_anim_name ?? null}
             statusNote={peer.statusNote}
             isDnd={peer.isDnd}
             isSelf={false}

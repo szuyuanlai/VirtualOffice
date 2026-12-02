@@ -30,6 +30,8 @@ export interface OwnerOfficeScene3DProps {
   currentMember: WorkspaceMember;
   myOutfitColor: string;
   myCustomModelUrl?: string | null;
+  myIdleAnimName?: string | null;
+  myMoveAnimName?: string | null;
   statusNote: string;
   isDnd: boolean;
   hideHtmlOverlays: boolean;
@@ -334,6 +336,8 @@ function OwnerOfficeWorld({
   currentMember,
   myOutfitColor,
   myCustomModelUrl = null,
+  myIdleAnimName = null,
+  myMoveAnimName = null,
   statusNote,
   isDnd,
   hideHtmlOverlays,
@@ -795,6 +799,8 @@ function OwnerOfficeWorld({
         jobTitle={currentMember.job_title}
         outfitColor={myOutfitColor || currentMember.outfit_color || "#1e293b"}
         customModelUrl={myCustomModelUrl ?? currentMember.custom_model_url ?? null}
+        idleAnimName={myIdleAnimName ?? currentMember.idle_anim_name ?? null}
+        moveAnimName={myMoveAnimName ?? currentMember.move_anim_name ?? null}
         isMoving={ownerIsMoving}
         statusNote={statusNote}
         isDnd={isDnd}

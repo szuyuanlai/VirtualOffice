@@ -34,6 +34,8 @@ export interface MeetingRoomScene3DProps {
   currentMember: WorkspaceMember;
   myOutfitColor: string;
   myCustomModelUrl?: string | null;
+  myIdleAnimName?: string | null;
+  myMoveAnimName?: string | null;
   mySeatIndex: number | null;
   myPosition: [number, number];
   teleportSeq: number;
@@ -592,6 +594,8 @@ function MeetingRoomWorld({
   currentMember,
   myOutfitColor,
   myCustomModelUrl = null,
+  myIdleAnimName = null,
+  myMoveAnimName = null,
   mySeatIndex,
   attendees,
   activeMembers,
@@ -803,6 +807,16 @@ function MeetingRoomWorld({
               isSelf
                 ? myCustomModelUrl ?? currentMember.custom_model_url ?? null
                 : peer.customModelUrl ?? mem?.custom_model_url ?? null
+            }
+            idleAnimName={
+              isSelf
+                ? myIdleAnimName ?? currentMember.idle_anim_name ?? null
+                : peer.idleAnimName ?? mem?.idle_anim_name ?? null
+            }
+            moveAnimName={
+              isSelf
+                ? myMoveAnimName ?? currentMember.move_anim_name ?? null
+                : peer.moveAnimName ?? mem?.move_anim_name ?? null
             }
             isMoving={false}
             isSeated
