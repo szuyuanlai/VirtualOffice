@@ -16,6 +16,7 @@ import {
   ANIM_NONE_SENTINEL,
   resolveEffectiveAvatarClips,
 } from "@/lib/glb-inspector";
+import { computeVisibleAvatarBounds } from "./CustomAvatarMesh";
 import { StudioEnvironment } from "./StudioEnvironment";
 
 interface WardrobeModelPreview3DProps {
@@ -56,18 +57,18 @@ function PreviewActor({
       if ((child as THREE.Mesh).isMesh) {
         child.castShadow = true;
         child.receiveShadow = true;
+        child.frustumCulled = false;
       }
     });
-    clone.updateMatrixWorld(true);
 
-    const box = new THREE.Box3().setFromObject(clone);
+    const box = computeVisibleAvatarBounds(clone);
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
 
     const safeY = size.y > 0.0001 ? size.y : 1;
     const maxXZ = Math.max(size.x, size.z);
     const safeXZ = maxXZ > 0.0001 ? maxXZ : 1;
-    const s = Math.min(1.65 / safeY, 1.2 / safeXZ);
+    const s = Math.min(1.72 / safeY, 1.45 / safeXZ);
 
     return {
       clonedScene: clone,

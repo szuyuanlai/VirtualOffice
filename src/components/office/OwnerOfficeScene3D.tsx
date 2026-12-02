@@ -356,10 +356,10 @@ function OwnerOfficeWorld({
   );
   const [deskHovered, setDeskHovered] = useState(false);
 
-  const [avatarPos, setAvatarPos] = useState<[number, number]>([0.4, -2.5]);
+  const [avatarPos, setAvatarPos] = useState<[number, number]>([0.4, -2.8]);
   const [ownerIsMoving, setOwnerIsMoving] = useState(false);
   const ownerMovingRef = useRef(false);
-  const posRef = useRef<[number, number]>([0.4, -2.5]);
+  const posRef = useRef<[number, number]>([0.4, -2.8]);
   const targetRef = useRef<[number, number] | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
   const exitArmedRef = useRef(true);
@@ -802,6 +802,10 @@ function OwnerOfficeWorld({
         idleAnimName={myIdleAnimName ?? currentMember.idle_anim_name ?? null}
         moveAnimName={myMoveAnimName ?? currentMember.move_anim_name ?? null}
         isMoving={ownerIsMoving}
+        isSeated={
+          !ownerIsMoving &&
+          Math.hypot(avatarPos[0] - 0.4, avatarPos[1] - -2.85) <= 0.48
+        }
         statusNote={statusNote}
         isDnd={isDnd}
         isSelf

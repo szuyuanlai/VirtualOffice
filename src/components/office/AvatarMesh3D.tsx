@@ -6,6 +6,7 @@ import { Html } from "@react-three/drei";
 import * as THREE from "three";
 import { getStatusIndicator } from "@/lib/format";
 import {
+  CUSTOM_AVATAR_SEATED_Y_OFFSET,
   CUSTOM_AVATAR_TARGET_HEIGHT,
   SafeCustomAvatarMesh,
 } from "./CustomAvatarMesh";
@@ -78,7 +79,14 @@ export function AvatarMesh3D({
   const posRef = useRef(new THREE.Vector3(x, 0, z));
   const targetRotYRef = useRef<number>(fixedRotationY ?? 0);
   const [isHovered, setIsHovered] = useState(false);
+  const [customModelHeight, setCustomModelHeight] = useState<number>(
+    CUSTOM_AVATAR_TARGET_HEIGHT
+  );
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setCustomModelHeight(CUSTOM_AVATAR_TARGET_HEIGHT);
+  }, [customModelUrl]);
 
   const handleHoverEnter = useCallback(() => {
     if (hoverLeaveTimerRef.current) {
@@ -163,21 +171,27 @@ export function AvatarMesh3D({
   const statusDotClass = indicator.dotClass;
 
   const hasCustomModel = Boolean(customModelUrl?.trim());
+  const seatedOffsetY = hasCustomModel
+    ? isSeated
+      ? CUSTOM_AVATAR_SEATED_Y_OFFSET
+      : 0
+    : isSeated
+    ? 0.14
+    : 0;
+  const effectiveCustomHeight = Math.max(2.0, customModelHeight);
   const labelPosY = hasCustomModel
-    ? showMicStatus
-      ? CUSTOM_AVATAR_TARGET_HEIGHT + 0.56
-      : CUSTOM_AVATAR_TARGET_HEIGHT + 0.32
-    : role === "owner"
-    ? showMicStatus
-      ? 2.28
-      : 2.02
-    : showMicStatus
-    ? 2.12
-    : 1.88;
+    ? effectiveCustomHeight + seatedOffsetY + (showMicStatus ? 0.78 : 0.48)
+    : (role === "owner"
+        ? showMicStatus
+          ? 2.28
+          : 2.02
+        : showMicStatus
+        ? 2.12
+        : 1.88) + seatedOffsetY;
 
   // Built-in 3-Tier System Avatar (used directly when no custom `.glb` is set, or as Suspense/ErrorBoundary fallback)
   const defaultAvatarBody = (
-    <>
+    <group position={[0, isSeated ? 0.14 : 0, 0]}>
       {/* Dark Trousers (Twin Legs) */}
       <mesh position={[-0.12, 0.25, 0]} castShadow>
         <capsuleGeometry args={[0.095, 0.26, 6, 12]} />
@@ -346,7 +360,7 @@ export function AvatarMesh3D({
           ))}
         </group>
       )}
-    </>
+    </group>
   );
 
   return (
@@ -387,7 +401,7 @@ export function AvatarMesh3D({
         />
       </mesh>
 
-      {/* Custom `.glb` 3D Model (with auto-scale, floor alignment, built-in animations & safe fallback) OR System Avatar */}
+      {/* Custom `.glb` 3D Model (with 2x scale, visible-mesh bounds, seated lift, built-in animations & safe fallback) OR System Avatar */}
       {hasCustomModel && customModelUrl ? (
         <SafeCustomAvatarMesh
           url={customModelUrl}
@@ -395,6 +409,7 @@ export function AvatarMesh3D({
           moveAnimName={moveAnimName}
           isMoving={isMoving}
           isSeated={isSeated}
+          onResolvedHeight={setCustomModelHeight}
           fallback={defaultAvatarBody}
         />
       ) : (

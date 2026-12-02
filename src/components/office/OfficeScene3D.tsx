@@ -2245,6 +2245,16 @@ function OfficeWorld({
         idleAnimName={myIdleAnimName ?? currentMember.idle_anim_name ?? null}
         moveAnimName={myMoveAnimName ?? currentMember.move_anim_name ?? null}
         isMoving={myIsMoving}
+        isSeated={
+          !myIsMoving &&
+          layout.desks.some(
+            (d) =>
+              Math.hypot(
+                myPosition[0] - d.chairPos[0],
+                myPosition[1] - d.chairPos[2]
+              ) <= 0.45
+          )
+        }
         statusNote={myPeer?.statusNote ?? currentMember.status_note}
         isDnd={myPeer?.isDnd ?? currentMember.is_dnd}
         isSelf
@@ -2254,6 +2264,10 @@ function OfficeWorld({
       {/* Online Main-Office Colleagues 3-Tier or Custom .glb Avatars */}
       {otherMainOfficePeers.map((peer) => {
         const mem = memberById.get(peer.memberId);
+        const peerIsSeated = layout.desks.some(
+          (d) =>
+            Math.hypot(peer.x - d.chairPos[0], peer.z - d.chairPos[2]) <= 0.45
+        );
         return (
           <AvatarMesh3D
             key={peer.memberId}
@@ -2272,6 +2286,7 @@ function OfficeWorld({
             customModelUrl={peer.customModelUrl ?? mem?.custom_model_url ?? null}
             idleAnimName={peer.idleAnimName ?? mem?.idle_anim_name ?? null}
             moveAnimName={peer.moveAnimName ?? mem?.move_anim_name ?? null}
+            isSeated={peerIsSeated}
             statusNote={peer.statusNote}
             isDnd={peer.isDnd}
             isSelf={false}

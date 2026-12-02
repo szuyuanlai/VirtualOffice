@@ -14,8 +14,112 @@ import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import { resolveEffectiveAvatarClips } from "@/lib/glb-inspector";
 
-export const CUSTOM_AVATAR_TARGET_HEIGHT = 1.65;
-const CUSTOM_AVATAR_MAX_WIDTH = 1.2;
+// 2x enlarged custom `.glb` avatar dimensions with generous XZ allowance for anime hair/skirts/halos
+export const CUSTOM_AVATAR_TARGET_HEIGHT = 3.3;
+export const CUSTOM_AVATAR_MAX_WIDTH = 2.4;
+// Vertical Y lift when seated (`isSeated`) so hips/thighs sit cleanly atop chair cushions (y = 0.49~0.51)
+export const CUSTOM_AVATAR_SEATED_Y_OFFSET = 0.5;
+
+// Exclude hidden/unexported Blender/Unity helper, bone-widget, collider & dummy nodes from bounding box calculation
+const AUXILIARY_NODE_PATTERN =
+  /not_exported|notexported|collider|collision|hitbox|hurtbox|bounding|bbox|gizmo|helper|shadow_proxy|shadowproxy|rig_helper|root_motion|dummy_|_dummy|locator|fx_dummy/i;
+
+function isVisibleRenderableMesh(obj: THREE.Object3D): obj is THREE.Mesh {
+  if (!(obj as THREE.Mesh).isMesh) return false;
+  const mesh = obj as THREE.Mesh;
+
+  const posAttr = mesh.geometry?.attributes?.position;
+  if (!posAttr || posAttr.count === 0) return false;
+
+  // Reject if this mesh or any ancestor is hidden or named as an auxiliary / not_exported node
+  let cur: THREE.Object3D | null = mesh;
+  while (cur) {
+    if (!cur.visible) return false;
+    if (cur.name && AUXILIARY_NODE_PATTERN.test(cur.name)) return false;
+    cur = cur.parent;
+  }
+
+  // Skip fully invisible materials (e.g. hidden proxy / collider meshes with visible=false or opacity=0)
+  const mat = mesh.material;
+  if (mat && !Array.isArray(mat)) {
+    if (mat.visible === false) return false;
+    if (
+      mat.transparent &&
+      typeof mat.opacity === "number" &&
+      mat.opacity <= 0.01
+    ) {
+      return false;
+    }
+  } else if (Array.isArray(mat) && mat.length > 0) {
+    const anyVisible = mat.some(
+      (m) =>
+        m &&
+        m.visible !== false &&
+        !(m.transparent && typeof m.opacity === "number" && m.opacity <= 0.01)
+    );
+    if (!anyVisible) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Computes an accurate world-space `THREE.Box3` strictly from visible, renderable meshes
+ * (`obj.isMesh && obj.visible`, excluding `not_exported` and auxiliary helper nodes),
+ * preventing hidden rig anchors or unexported proxies from shrinking the avatar scale.
+ */
+export function computeVisibleAvatarBounds(root: THREE.Object3D): THREE.Box3 {
+  root.updateMatrixWorld(true);
+
+  const box = new THREE.Box3();
+  const meshBox = new THREE.Box3();
+  const tmpSize = new THREE.Vector3();
+
+  root.traverse((obj) => {
+    if (!isVisibleRenderableMesh(obj)) return;
+
+    const skinned = obj as THREE.SkinnedMesh;
+    if (skinned.isSkinnedMesh) {
+      skinned.skeleton?.update();
+      skinned.computeBoundingBox();
+      if (skinned.boundingBox && !skinned.boundingBox.isEmpty()) {
+        meshBox.copy(skinned.boundingBox).applyMatrix4(skinned.matrixWorld);
+        meshBox.getSize(tmpSize);
+        if (
+          Number.isFinite(meshBox.min.x) &&
+          Number.isFinite(meshBox.min.y) &&
+          Number.isFinite(meshBox.max.y) &&
+          (tmpSize.x > 0.0001 || tmpSize.y > 0.0001 || tmpSize.z > 0.0001)
+        ) {
+          box.union(meshBox);
+          return;
+        }
+      }
+    }
+
+    const geom = obj.geometry;
+    if (!geom.boundingBox) {
+      geom.computeBoundingBox();
+    }
+    if (geom.boundingBox && !geom.boundingBox.isEmpty()) {
+      meshBox.copy(geom.boundingBox).applyMatrix4(obj.matrixWorld);
+      if (
+        Number.isFinite(meshBox.min.x) &&
+        Number.isFinite(meshBox.min.y) &&
+        Number.isFinite(meshBox.max.y)
+      ) {
+        box.union(meshBox);
+      }
+    }
+  });
+
+  // Safe fallback if every mesh was filtered out on an unusual model
+  if (box.isEmpty()) {
+    box.setFromObject(root);
+  }
+
+  return box;
+}
 
 interface CustomAvatarMeshProps {
   url: string;
@@ -23,15 +127,17 @@ interface CustomAvatarMeshProps {
   moveAnimName?: string | null;
   isMoving?: boolean;
   isSeated?: boolean;
+  onResolvedHeight?: (height: number) => void;
 }
 
 /**
  * Renders an uploaded `.glb` custom 3D avatar model with:
  * 1. Independent `SkeletonUtils.clone(scene)` + per-instance `useAnimations(animations, groupRef)`
- * 2. Automatic bounding-box normalization to `TARGET_HEIGHT = 1.65` (max XZ `1.2`), centered on X/Z,
- *    and feet aligned flush on `y = 0`
- * 3. Smart built-in animation state machine (`run/walk` -> `idle` smooth crossfade, single-clip pause/reset,
- *    or gentle vertical bounce for static models) supporting BOTH local and remote players via world-pos delta
+ * 2. Visible-mesh-only bounding-box normalization (2x scale: `TARGET_HEIGHT = 3.3`, `MAX_WIDTH = 2.4`),
+ *    excluding `not_exported` & hidden helper nodes, centered on X/Z with feet aligned flush at `y = 0`
+ * 3. Smooth seated elevation (`CUSTOM_AVATAR_SEATED_Y_OFFSET = 0.50`) so `isSeated` avatars rest cleanly atop chairs
+ * 4. Smart built-in animation state machine (`run/walk` -> `idle` smooth crossfade, single-clip pause/reset,
+ *    or gentle vertical bounce for static models) supporting BOTH local and remote players via XZ travel delta
  */
 export function CustomAvatarMesh({
   url,
@@ -39,25 +145,26 @@ export function CustomAvatarMesh({
   moveAnimName = null,
   isMoving = false,
   isSeated = false,
+  onResolvedHeight,
 }: CustomAvatarMeshProps) {
   const { scene, animations } = useGLTF(url);
 
-  // Outer group hosts the isolated AnimationMixer target; inner bounceGroup handles static-model walk bob
+  // bounceGroupRef handles seated Y-lift & static walk bob; groupRef hosts the isolated AnimationMixer target
   const groupRef = useRef<THREE.Group | null>(null);
   const bounceGroupRef = useRef<THREE.Group | null>(null);
 
   // Deep-clone scene via SkeletonUtils so multiple players using the same `.glb` never share transforms/bones
-  const { clonedScene, scale, offset } = useMemo(() => {
+  const { clonedScene, scale, offset, renderedHeight } = useMemo(() => {
     const clone = SkeletonUtils.clone(scene);
     clone.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         child.castShadow = true;
         child.receiveShadow = true;
+        child.frustumCulled = false;
       }
     });
-    clone.updateMatrixWorld(true);
 
-    const box = new THREE.Box3().setFromObject(clone);
+    const box = computeVisibleAvatarBounds(clone);
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
 
@@ -78,8 +185,16 @@ export function CustomAvatarMesh({
         -box.min.y * computedScale,
         -center.z * computedScale,
       ] as [number, number, number],
+      renderedHeight: safeY * computedScale,
     };
   }, [scene]);
+
+  // Notify parent AvatarMesh3D once of exact visible rendered height so overhead <Html> aligns cleanly above head/halo
+  const onResolvedHeightRef = useRef(onResolvedHeight);
+  onResolvedHeightRef.current = onResolvedHeight;
+  useEffect(() => {
+    onResolvedHeightRef.current?.(renderedHeight);
+  }, [renderedHeight, url]);
 
   // Bind independent AnimationMixer to this instance's groupRef
   const { actions, names } = useAnimations(animations, groupRef);
@@ -117,11 +232,14 @@ export function CustomAvatarMesh({
     const grp = groupRef.current;
     if (!grp) return;
 
-    // 1. Measure real world-space travel distance since previous frame (works seamlessly for remote peers too!)
+    // 1. Measure real horizontal XZ travel distance since previous frame (ignores vertical seat-lift/bounce!)
     const currentPos = grp.getWorldPosition(tmpWorldPosRef.current);
     let deltaDist = 0;
     if (prevWorldPosRef.current) {
-      deltaDist = currentPos.distanceTo(prevWorldPosRef.current);
+      deltaDist = Math.hypot(
+        currentPos.x - prevWorldPosRef.current.x,
+        currentPos.z - prevWorldPosRef.current.z
+      );
       prevWorldPosRef.current.copy(currentPos);
     } else {
       prevWorldPosRef.current = currentPos.clone();
@@ -193,22 +311,27 @@ export function CustomAvatarMesh({
       }
     }
 
-    // 3. Static model (or idle-only model) subtle vertical walk bounce while moving
+    // 3. Seated Y-axis chair elevation + static/idle-only subtle vertical walk bounce
     const bounceGrp = bounceGroupRef.current;
     if (bounceGrp) {
       const needsBounce = animations.length === 0 || !moveClip;
-      const targetBounceY =
-        needsBounce && activeMoving ? Math.abs(Math.sin(now * 10)) * 0.08 : 0;
+      const seatedBaseY = isSeated ? CUSTOM_AVATAR_SEATED_Y_OFFSET : 0;
+      const walkBounceY =
+        needsBounce && activeMoving ? Math.abs(Math.sin(now * 10)) * 0.1 : 0;
+      const targetY = seatedBaseY + walkBounceY;
       bounceGrp.position.y = THREE.MathUtils.lerp(
         bounceGrp.position.y,
-        targetBounceY,
+        targetY,
         Math.min(1, delta * 14)
       );
     }
   });
 
   return (
-    <group ref={bounceGroupRef}>
+    <group
+      ref={bounceGroupRef}
+      position={[0, isSeated ? CUSTOM_AVATAR_SEATED_Y_OFFSET : 0, 0]}
+    >
       <group ref={groupRef}>
         <primitive object={clonedScene} scale={scale} position={offset} />
       </group>
@@ -263,6 +386,7 @@ export function SafeCustomAvatarMesh({
   moveAnimName = null,
   isMoving = false,
   isSeated = false,
+  onResolvedHeight,
   fallback,
 }: CustomAvatarMeshProps & { fallback: ReactNode }) {
   return (
@@ -275,6 +399,7 @@ export function SafeCustomAvatarMesh({
           moveAnimName={moveAnimName}
           isMoving={isMoving}
           isSeated={isSeated}
+          onResolvedHeight={onResolvedHeight}
         />
       </Suspense>
     </ModelErrorBoundary>
