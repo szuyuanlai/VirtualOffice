@@ -462,17 +462,26 @@ function DeskUnit({
           </mesh>
         ))}
 
-        {/* Monitor stand & screen */}
-        <mesh position={[0, 0.9, -0.22]} castShadow>
-          <boxGeometry args={[0.12, 0.22, 0.1]} />
-          <meshStandardMaterial color="#334155" />
+        {/* Sleek Slim Rear Monitor Stand (flat base + thin rear neck behind bezel, zero screen clipping) */}
+        <mesh position={[0, 0.81, -0.25]} castShadow receiveShadow>
+          <boxGeometry args={[0.32, 0.02, 0.16]} />
+          <meshStandardMaterial color="#475569" roughness={0.45} metalness={0.35} />
         </mesh>
+        <mesh position={[0, 0.96, -0.245]} castShadow>
+          <boxGeometry args={[0.07, 0.3, 0.025]} />
+          <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.35} />
+        </mesh>
+        <mesh position={[0, 1.1, -0.232]}>
+          <boxGeometry args={[0.14, 0.12, 0.018]} />
+          <meshStandardMaterial color="#334155" roughness={0.5} />
+        </mesh>
+        {/* Monitor bezel */}
         <mesh position={[0, 1.15, -0.2]} castShadow>
           <boxGeometry args={[0.96, 0.52, 0.05]} />
           <meshStandardMaterial color="#1e293b" />
         </mesh>
         {/* Screen display surface */}
-        <mesh position={[0, 1.15, -0.17]}>
+        <mesh position={[0, 1.15, -0.173]}>
           <planeGeometry args={[0.88, 0.44]} />
           <meshStandardMaterial
             color={occupant ? (isMine ? "#38bdf8" : "#6366f1") : "#cbd5e1"}

@@ -17,6 +17,15 @@ import { useOfficePresence } from "@/hooks/useOfficePresence";
 import { useChatSystem } from "@/hooks/useChatSystem";
 import { useWebRTC } from "@/hooks/useWebRTC";
 import { formatRoleLabel, formatSupabaseError, getStatusIndicator } from "@/lib/format";
+import {
+  getDesktopNotificationPermission,
+  playMessageChime,
+  requestDesktopNotificationPermission,
+  sendDesktopCallNotification,
+  startCallRingtoneLoop,
+  unlockAudioOnFirstGesture,
+  type DesktopNotificationPermission,
+} from "@/lib/notifications";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import { PowerSaverView } from "./PowerSaverView";
 import { HudToolbar } from "./HudToolbar";
@@ -31,6 +40,9 @@ import { CallOverlay } from "@/components/rtc/CallOverlay";
 import { MeetingRoomPanel } from "@/components/rtc/MeetingRoomPanel";
 import type { Workspace, WorkspaceMember } from "@/types/database";
 import {
+  Bell,
+  BellOff,
+  BellRing,
   Building2,
   Check,
   Copy,
@@ -117,6 +129,8 @@ export function OfficeWorkspace({
   const [chatOpen, setChatOpen] = useState(false);
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
   const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
+  const [notifPermission, setNotifPermission] =
+    useState<DesktopNotificationPermission>("unsupported");
   const [welcomeCreds, setWelcomeCreds] = useState<{
     workspace_id: string;
     workspace_name: string;
@@ -187,15 +201,84 @@ export function OfficeWorkspace({
     isSharingScreen: Boolean(webrtc.localScreenStream),
   });
 
-  // Multimedia Chat & Unread Toast Engine
+  // Sync initial desktop notification permission & unlock Web AudioContext on first user interaction
+  useEffect(() => {
+    setNotifPermission(getDesktopNotificationPermission());
+    return unlockAudioOnFirstGesture();
+  }, []);
+
+  const handleRequestNotificationPermission = useCallback(async () => {
+    const perm = await requestDesktopNotificationPermission();
+    setNotifPermission(perm);
+    if (perm === "granted") {
+      playMessageChime();
+    }
+  }, []);
+
+  // Multimedia Chat & Unread Toast / Background Desktop Notification Engine
   const chat = useChatSystem({
     workspaceId: activeWorkspace.id,
     currentMember,
     allMembers,
+    peers,
     isDrawerOpen: chatOpen,
     activeChannelId,
     setActiveChannelId,
+    onOpenChannelFromNotification: (channelId) => {
+      setActiveChannelId(channelId);
+      setChatOpen(true);
+    },
   });
+
+  // Dynamic browser tab title unread counter
+  useEffect(() => {
+    if (chat.totalUnread > 0) {
+      document.title = `(${chat.totalUnread}) 新訊息 - VirtualOffice`;
+    } else {
+      document.title = "VirtualOffice - 遠端虛擬辦公室";
+    }
+    return () => {
+      document.title = "VirtualOffice - 遠端虛擬辦公室";
+    };
+  }, [chat.totalUnread]);
+
+  const peersLatestRef = useRef(peers);
+  peersLatestRef.current = peers;
+  const allMembersLatestRef = useRef(allMembers);
+  allMembersLatestRef.current = allMembers;
+
+  // Synthesized incoming call ringtone + high-priority background desktop call notification (respects DND)
+  useEffect(() => {
+    const incoming = webrtc.incomingCall;
+    if (!incoming || isDnd) return;
+
+    const stopRingtone = startCallRingtoneLoop();
+    let callDesktopNotif: Notification | null = null;
+
+    if (typeof document !== "undefined" && document.hidden) {
+      const callerAvatar =
+        peersLatestRef.current[incoming.fromMemberId]?.avatarUrl ||
+        allMembersLatestRef.current.find((m) => m.id === incoming.fromMemberId)
+          ?.profiles?.avatar_url ||
+        null;
+
+      callDesktopNotif = sendDesktopCallNotification({
+        callerName: incoming.fromName,
+        callerAvatarUrl: callerAvatar,
+        callerMemberId: incoming.fromMemberId,
+        onClick: () => {
+          // Bring focus straight back to VirtualOffice where CallOverlay is prominently visible
+          setDeskTargetId(null);
+          setWardrobeOpen(false);
+        },
+      });
+    }
+
+    return () => {
+      stopRingtone();
+      callDesktopNotif?.close();
+    };
+  }, [isDnd, webrtc.incomingCall]);
 
   const meetingRoomPeers = useMemo(
     () => onlineList.filter((p) => p.zone === "meeting_room"),
@@ -534,6 +617,37 @@ export function OfficeWorkspace({
             <Users className="h-3.5 w-3.5 text-emerald-400" />
             <span>{onlineList.length} 人在線</span>
           </div>
+
+          {/* Desktop Notification Permission Bell Button (User-gesture gated) */}
+          {notifPermission === "default" && (
+            <button
+              type="button"
+              onClick={() => void handleRequestNotificationPermission()}
+              title="點擊允許瀏覽器於背景工作時發送螢幕右下角系統桌面通知"
+              className="inline-flex items-center gap-1.5 rounded-2xl border border-amber-400/50 bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-200 shadow-lg backdrop-blur-xl transition hover:bg-amber-500/30"
+            >
+              <BellRing className="h-3.5 w-3.5 animate-pulse text-amber-300" />
+              <span>開啟桌面通知</span>
+            </button>
+          )}
+          {notifPermission === "granted" && (
+            <div
+              title="系統桌面通知已啟用：切換分頁或縮小視窗時將於螢幕右下角提醒"
+              className="hidden items-center gap-1.5 rounded-2xl border border-emerald-500/30 bg-slate-900/85 px-3 py-2 text-xs text-emerald-300 backdrop-blur-xl md:flex"
+            >
+              <Bell className="h-3.5 w-3.5 text-emerald-400" />
+              <span>桌面通知已開啟</span>
+            </div>
+          )}
+          {notifPermission === "denied" && (
+            <div
+              title="瀏覽器已封鎖通知權限，請點擊網址列左側圖示重新允許通知"
+              className="hidden items-center gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/85 px-3 py-2 text-xs text-slate-500 backdrop-blur-xl md:flex"
+            >
+              <BellOff className="h-3.5 w-3.5" />
+              <span>通知已封鎖</span>
+            </div>
+          )}
 
           {/* Logged-in User Google Avatar + Name + Role Badge */}
           <button

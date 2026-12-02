@@ -3,11 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { formatMemberDisplayName } from "@/lib/format";
+import {
+  playMessageChime,
+  sendDesktopMessageNotification,
+} from "@/lib/notifications";
 import type {
   ChannelMemberRow,
   ChatChannel,
   ChatMessage,
   MessageType,
+  PresenceUserState,
   ToastMessage,
   WorkspaceMember,
 } from "@/types/database";
@@ -32,18 +37,22 @@ interface UseChatSystemParams {
   workspaceId: string;
   currentMember: WorkspaceMember;
   allMembers: WorkspaceMember[];
+  peers?: Record<string, PresenceUserState>;
   isDrawerOpen: boolean;
   activeChannelId: string | null;
   setActiveChannelId: (id: string | null) => void;
+  onOpenChannelFromNotification?: (channelId: string) => void;
 }
 
 export function useChatSystem({
   workspaceId,
   currentMember,
   allMembers,
+  peers,
   isDrawerOpen,
   activeChannelId,
   setActiveChannelId,
+  onOpenChannelFromNotification,
 }: UseChatSystemParams) {
   const supabase = useMemo(() => createClient(), []);
   const [channels, setChannels] = useState<ChatChannel[]>([]);
@@ -76,6 +85,10 @@ export function useChatSystem({
   channelMembersRef.current = channelMembers;
   const memberMapRef = useRef(memberMap);
   memberMapRef.current = memberMap;
+  const peersRef = useRef(peers);
+  peersRef.current = peers;
+  const onOpenChannelRef = useRef(onOpenChannelFromNotification);
+  onOpenChannelRef.current = onOpenChannelFromNotification;
 
   const getDirectPeerMemberFrom = useCallback(
     (
@@ -288,11 +301,24 @@ export function useChatSystem({
     };
   }, [activeChannelId, markChannelRead, supabase]);
 
-  // Mark active channel read whenever drawer opens
+  // Mark active channel read whenever drawer opens OR user returns to the browser tab
   useEffect(() => {
-    if (isDrawerOpen && activeChannelId) {
+    if (isDrawerOpen && activeChannelId && !document.hidden) {
       void markChannelRead(activeChannelId);
     }
+
+    const handleVisibility = () => {
+      if (!document.hidden && drawerOpenRef.current && activeChannelRef.current) {
+        void markChannelRead(activeChannelRef.current);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", handleVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", handleVisibility);
+    };
   }, [activeChannelId, isDrawerOpen, markChannelRead]);
 
   const pushToast = useCallback((toast: ToastMessage) => {
@@ -436,12 +462,18 @@ export function useChatSystem({
             void loadChannelsRef.current();
           }
 
-          const isViewingThisChannel =
-            drawerOpenRef.current &&
-            activeChannelRef.current === msg.channel_id;
-
           if (!isFromMe) {
-            if (isViewingThisChannel) {
+            const isTabHidden =
+              typeof document !== "undefined" && document.hidden;
+            const isActivelyViewingThisChannel =
+              !isTabHidden &&
+              drawerOpenRef.current &&
+              activeChannelRef.current === msg.channel_id;
+
+            // Play gentle synthesized two-tone chime for incoming messages (including in DND)
+            playMessageChime();
+
+            if (isActivelyViewingThisChannel) {
               void markChannelRead(msg.channel_id);
             } else {
               setUnreadCounts((prev) => ({
@@ -450,9 +482,12 @@ export function useChatSystem({
               }));
             }
 
-            // Always show translucent 4s Toast even during DND!
             const sender = memberMapRef.current.get(msg.sender_member_id);
             const senderName = formatMemberDisplayName(sender, "同事");
+            const senderAvatar =
+              peersRef.current?.[msg.sender_member_id]?.avatarUrl ||
+              sender?.profiles?.avatar_url ||
+              null;
             const ch = channelsRef.current.find((c) => c.id === msg.channel_id);
             const channelTitle = ch
               ? getChannelTitleFrom(
@@ -461,15 +496,32 @@ export function useChatSystem({
                   memberMapRef.current
                 )
               : "新訊息";
+            const preview = formatMessagePreview(msg);
 
-            if (!isViewingThisChannel) {
+            if (isTabHidden) {
+              // Background tab / minimized window -> Native System Desktop Notification (even in DND)
+              const desktopTitle =
+                ch?.type === "group"
+                  ? `${channelTitle}（${senderName}）`
+                  : senderName;
+              sendDesktopMessageNotification({
+                title: desktopTitle,
+                body: preview,
+                icon: senderAvatar,
+                tag: msg.channel_id,
+                onClick: () => {
+                  onOpenChannelRef.current?.(msg.channel_id);
+                },
+              });
+            } else if (!isActivelyViewingThisChannel) {
+              // Foreground tab -> Translucent 4s bottom-right Web Toast (even in DND)
               pushToast({
                 id: msg.id,
                 channelId: msg.channel_id,
                 channelTitle,
                 senderName,
                 senderColor: sender?.profiles?.avatar_color || "#6366f1",
-                preview: formatMessagePreview(msg),
+                preview,
                 createdAt: Date.now(),
               });
             }
