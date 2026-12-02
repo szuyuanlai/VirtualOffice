@@ -1,10 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
 import * as THREE from "three";
-import { formatRoleLabel, getStatusIndicator } from "@/lib/format";
+import { getStatusIndicator } from "@/lib/format";
 import type { MemberRole } from "@/types/database";
 import { Mic, MicOff } from "lucide-react";
 
@@ -14,6 +14,7 @@ export interface AvatarMesh3DProps {
   fixedRotationY?: number;
   displayName: string;
   role: MemberRole;
+  department?: string;
   jobTitle?: string;
   outfitColor: string;
   statusNote: string;
@@ -27,7 +28,13 @@ export interface AvatarMesh3DProps {
 
 /**
  * Shared 3-Tier Role 3D Avatar Model (member / manager / owner) with live outfit_color customization.
- * Used across both the main 3D Office and Independent 3D Meeting Rooms.
+ * - Main Lobby & Owner Office (`showMicStatus = false`):
+ *     Default overhead shows ONLY a minimalist translucent capsule (status dot + display name).
+ *     Hovering either the 3D avatar OR the overhead name capsule smoothly reveals a dark translucent
+ *     detail tooltip with Department, Name (+ Job Title), and Full Status Note.
+ * - Meeting Room (`showMicStatus = true`):
+ *     Always displays the prominent translucent circular Microphone Status Badge (green open / red muted)
+ *     directly above the overhead name pill, synced in real time with WebRTC audio state.
  */
 export function AvatarMesh3D({
   x,
@@ -35,6 +42,7 @@ export function AvatarMesh3D({
   fixedRotationY,
   displayName,
   role,
+  department,
   jobTitle,
   outfitColor,
   statusNote,
@@ -47,7 +55,38 @@ export function AvatarMesh3D({
 }: AvatarMesh3DProps) {
   const groupRef = useRef<THREE.Group | null>(null);
   const posRef = useRef(new THREE.Vector3(x, 0, z));
-  const [hovered, setHovered] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleHoverEnter = useCallback(() => {
+    if (hoverLeaveTimerRef.current) {
+      clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+    setIsHovered(true);
+    document.body.style.cursor = "pointer";
+  }, []);
+
+  const handleHoverLeave = useCallback(() => {
+    if (hoverLeaveTimerRef.current) {
+      clearTimeout(hoverLeaveTimerRef.current);
+    }
+    // Small debounce prevents flicker when cursor moves between 3D avatar mesh and overhead <Html> label
+    hoverLeaveTimerRef.current = setTimeout(() => {
+      hoverLeaveTimerRef.current = null;
+      setIsHovered(false);
+      document.body.style.cursor = "auto";
+    }, 110);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hoverLeaveTimerRef.current) {
+        clearTimeout(hoverLeaveTimerRef.current);
+      }
+      document.body.style.cursor = "auto";
+    };
+  }, []);
 
   useFrame((_, delta) => {
     const grp = groupRef.current;
@@ -76,21 +115,42 @@ export function AvatarMesh3D({
   const indicator = getStatusIndicator(isDnd, statusNote);
   const primaryColor = outfitColor || "#3b82f6";
 
+  // Resolve department label cleanly (Owner always shows 管理層 / 老闆辦公室)
+  const resolvedDepartment =
+    role === "owner"
+      ? "管理層 / 老闆辦公室"
+      : department?.trim() || "綜合部";
+
+  const trimmedNote = (statusNote || "").trim() || "在線工作中";
+  const resolvedStatusText = isDnd
+    ? trimmedNote && trimmedNote !== "在線工作中"
+      ? `勿擾中 · ${trimmedNote}`
+      : "勿擾中"
+    : trimmedNote;
+
+  const statusDotClass = indicator.dotClass;
+
+  const labelPosY =
+    role === "owner"
+      ? showMicStatus
+        ? 2.28
+        : 2.02
+      : showMicStatus
+      ? 2.12
+      : 1.88;
+
   return (
     <group
       ref={groupRef}
       position={[x, 0, z]}
       rotation={[0, fixedRotationY ?? 0, 0]}
       onPointerOver={(e) => {
-        if (!isSelf && onClick) {
-          e.stopPropagation();
-          setHovered(true);
-          document.body.style.cursor = "pointer";
-        }
+        e.stopPropagation();
+        handleHoverEnter();
       }}
-      onPointerOut={() => {
-        setHovered(false);
-        document.body.style.cursor = "auto";
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        handleHoverLeave();
       }}
       onClick={(e) => {
         if (!isSelf && onClick) {
@@ -108,12 +168,12 @@ export function AvatarMesh3D({
               ? "#f59e0b"
               : isSelf
               ? "#4f46e5"
-              : hovered
+              : isHovered
               ? "#10b981"
               : indicator.hex
           }
           transparent
-          opacity={role === "owner" || isSelf || hovered ? 0.85 : 0.5}
+          opacity={role === "owner" || isSelf || isHovered ? 0.85 : 0.5}
         />
       </mesh>
 
@@ -141,8 +201,8 @@ export function AvatarMesh3D({
             <meshStandardMaterial
               color={primaryColor}
               roughness={0.38}
-              emissive={hovered ? primaryColor : "#000000"}
-              emissiveIntensity={hovered ? 0.25 : 0}
+              emissive={isHovered ? primaryColor : "#000000"}
+              emissiveIntensity={isHovered ? 0.22 : 0}
             />
           </mesh>
           <mesh position={[-0.34, 0.74, 0]} rotation={[0, 0, 0.14]} castShadow>
@@ -197,8 +257,8 @@ export function AvatarMesh3D({
             <meshStandardMaterial
               color={primaryColor}
               roughness={0.42}
-              emissive={hovered ? primaryColor : "#000000"}
-              emissiveIntensity={hovered ? 0.25 : 0}
+              emissive={isHovered ? primaryColor : "#000000"}
+              emissiveIntensity={isHovered ? 0.22 : 0}
             />
           </mesh>
           <mesh position={[-0.08, 1.03, 0.13]} rotation={[0.2, 0, -0.35]}>
@@ -229,8 +289,8 @@ export function AvatarMesh3D({
             <meshStandardMaterial
               color={primaryColor}
               roughness={0.48}
-              emissive={hovered ? primaryColor : "#000000"}
-              emissiveIntensity={hovered ? 0.25 : 0}
+              emissive={isHovered ? primaryColor : "#000000"}
+              emissiveIntensity={isHovered ? 0.22 : 0}
             />
           </mesh>
           <mesh position={[-0.29, 0.74, 0]} rotation={[0, 0, 0.2]} castShadow>
@@ -286,35 +346,62 @@ export function AvatarMesh3D({
         </group>
       )}
 
-      {/* Overhead Floating Name + Unified Status Light + Translucent Meeting Room Mic Status Badge */}
+      {/* Overhead Screen-Space <Html> Label (zIndexRange={[10, 0]} strictly below z-50 modals;
+          omits distanceFactor so backdrop-blur-sm never glitches or vanishes in Chromium) */}
       {!hideHtmlOverlays && (
         <Html
-          position={[
-            0,
-            role === "owner"
-              ? showMicStatus
-                ? 2.34
-                : 2.18
-              : showMicStatus
-              ? 2.18
-              : 2.02,
-            0,
-          ]}
+          position={[0, labelPosY, 0]}
           center
-          distanceFactor={15}
           zIndexRange={[10, 0]}
-          style={{ pointerEvents: "none" }}
         >
-          <div className="flex flex-col items-center gap-1 select-none">
-            {/* Translucent Circular Meeting Room Microphone Badge directly above name pill */}
+          <div
+            onMouseEnter={handleHoverEnter}
+            onMouseLeave={handleHoverLeave}
+            onClick={(e) => {
+              if (!isSelf && onClick) {
+                e.stopPropagation();
+                onClick();
+              }
+            }}
+            className="relative flex cursor-pointer flex-col items-center gap-1 select-none"
+          >
+            {/* Hover Detailed Info Card (Department + Full Name/Job Title + Full Status) */}
+            {isHovered && (
+              <div className="pointer-events-none absolute bottom-full left-1/2 mb-2 min-w-[168px] -translate-x-1/2 rounded-2xl border border-white/15 bg-slate-950/90 px-3 py-2 text-left text-white shadow-2xl backdrop-blur-md">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-indigo-300">
+                  <span>部門</span>
+                  <span className="truncate font-semibold text-slate-100">
+                    {resolvedDepartment}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[10px] text-slate-400">名稱</span>
+                  <span className="max-w-[150px] truncate font-bold text-white">
+                    {displayName}
+                    {jobTitle?.trim() ? ` · ${jobTitle.trim()}` : ""}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 border-t border-white/10 pt-1 text-[10px]">
+                  <span className="text-slate-400">狀態</span>
+                  <span className="inline-flex max-w-[140px] items-center gap-1.5 font-semibold text-slate-100">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
+                    />
+                    <span className="truncate">{resolvedStatusText}</span>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Meeting Room: Always-Visible Translucent Circular Microphone Status Badge */}
             {showMicStatus && (
               <span
-                title={isMicOpen ? "開麥發言中" : "已靜音 / 關麥"}
+                title={isMicOpen ? "開麥發言中" : "關麥中（已靜音）"}
                 aria-label={isMicOpen ? "開麥中" : "關麥中"}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur-sm text-white shadow-md ${
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur-sm text-white shadow-md transition-colors ${
                   isMicOpen
-                    ? "bg-emerald-500/35 border-emerald-400/50"
-                    : "bg-red-500/35 border-red-400/50"
+                    ? "border-emerald-400/70 bg-emerald-500/40"
+                    : "border-red-400/70 bg-red-500/40"
                 }`}
               >
                 {isMicOpen ? (
@@ -331,27 +418,16 @@ export function AvatarMesh3D({
               </span>
             )}
 
-            <div className="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white shadow-md">
-              <span className={`h-2 w-2 rounded-full ${indicator.dotClass}`} />
+            {/* Minimalist Translucent Name Pill: ONLY Status Color Dot + Display Name */}
+            <div className="flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-900/55 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white/95 shadow-sm backdrop-blur-sm transition hover:border-white/30 hover:bg-slate-900/75">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
+              />
               <span>
                 {displayName}
                 {isSelf ? " (我)" : ""}
               </span>
-              <span className="rounded bg-white/10 px-1 text-[9px] text-slate-200">
-                {jobTitle?.trim() || formatRoleLabel(role)}
-              </span>
-              {isDnd && (
-                <span className="rounded bg-red-500/25 px-1 text-[9px] text-red-300">
-                  勿擾
-                </span>
-              )}
             </div>
-
-            {statusNote && (
-              <div className="max-w-[140px] truncate rounded-md bg-white/90 px-1.5 py-0.5 text-[9px] font-medium text-slate-700 shadow-sm ring-1 ring-slate-200">
-                {statusNote}
-              </div>
-            )}
           </div>
         </Html>
       )}

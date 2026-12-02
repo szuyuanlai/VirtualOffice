@@ -463,7 +463,8 @@ function OwnerOfficeWorld({
 
   return (
     <>
-      <color attach="background" args={[wallPalette.bgHex]} />
+      {/* Fixed crisp light environment background — intentionally independent of wall color */}
+      <color attach="background" args={["#f4f6f9"]} />
       <StudioEnvironment />
       <hemisphereLight args={["#fffbeb", "#cbd5e1", 0.95]} />
       <ambientLight intensity={0.45} />
@@ -781,6 +782,7 @@ function OwnerOfficeWorld({
         z={avatarPos[1]}
         displayName={currentMember.display_name}
         role={currentMember.role}
+        department={currentMember.department}
         jobTitle={currentMember.job_title}
         outfitColor={myOutfitColor || currentMember.outfit_color || "#1e293b"}
         statusNote={statusNote}

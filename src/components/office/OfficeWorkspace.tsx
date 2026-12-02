@@ -234,6 +234,7 @@ export function OfficeWorkspace({
   const [meetingTeleportSeq, setMeetingTeleportSeq] = useState(0);
   const [leaveMeetingConfirmOpen, setLeaveMeetingConfirmOpen] = useState(false);
   const [leavingMeeting, setLeavingMeeting] = useState(false);
+  const [projectionExpanded, setProjectionExpanded] = useState(false);
 
   // Modals & Drawers
   const [deskTargetId, setDeskTargetId] = useState<string | null>(null);
@@ -725,6 +726,7 @@ export function OfficeWorkspace({
       setOwnerCustomModalOpen(false);
       setMeetingLobbyOpen(false);
       setLeaveMeetingConfirmOpen(false);
+      setProjectionExpanded(false);
 
       const roomSpec = computeMeetingRoomLayout(room.capacity ?? 7);
       const takenSeats = new Set<number>();
@@ -767,6 +769,7 @@ export function OfficeWorkspace({
       const roomToLeave = activeMeetingRoom;
       setLeavingMeeting(true);
       setLeaveMeetingConfirmOpen(false);
+      setProjectionExpanded(false);
       try {
         webrtc.leaveMeetingAudio();
         await webrtc.stopScreenShare();
@@ -1063,6 +1066,7 @@ export function OfficeWorkspace({
       meetingLobbyOpen ||
       ownerCustomModalOpen ||
       leaveMeetingConfirmOpen ||
+      projectionExpanded ||
       colleaguePopoverMember ||
       attendanceModalOpen ||
       !isClockedIn ||
@@ -1443,6 +1447,7 @@ export function OfficeWorkspace({
             }}
             onClickColleague={(m) => setColleaguePopoverId(m.id)}
             onRequestLeaveMeeting={() => setLeaveMeetingConfirmOpen(true)}
+            onExpandProjection={() => setProjectionExpanded(true)}
           />
         ) : inOwnerOffice ? (
           <OwnerOfficeScene3D
@@ -1504,6 +1509,9 @@ export function OfficeWorkspace({
         isSharingScreen={Boolean(webrtc.localScreenStream)}
         activeProjectionStream={webrtc.activeProjectionStream}
         activeProjectionPresenter={webrtc.activeProjectionPresenter}
+        projectionExpanded={projectionExpanded}
+        onExpandProjection={() => setProjectionExpanded(true)}
+        onCloseProjection={() => setProjectionExpanded(false)}
         onJoinAudio={() => void webrtc.joinMeetingAudio()}
         onLeaveAudio={webrtc.leaveMeetingAudio}
         onToggleMute={webrtc.toggleMeetingMute}

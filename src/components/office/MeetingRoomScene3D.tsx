@@ -46,6 +46,52 @@ export interface MeetingRoomScene3DProps {
   ) => void;
   onClickColleague: (member: WorkspaceMember) => void;
   onRequestLeaveMeeting: () => void;
+  onExpandProjection: () => void;
+}
+
+function buildMeetingRoomTitlePlaqueTexture(
+  roomName: string,
+  capacity: number
+): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1280;
+  canvas.height = 180;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 1280, 180);
+    grad.addColorStop(0, "#0f172a");
+    grad.addColorStop(0.5, "#1e293b");
+    grad.addColorStop(1, "#0f172a");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1280, 180);
+
+    // Sleek architectural cyan frame & side accent bars
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(10, 10, 1260, 160);
+
+    ctx.fillStyle = "#06b6d4";
+    ctx.fillRect(26, 30, 12, 120);
+    ctx.fillRect(1242, 30, 12, 120);
+
+    const displayName = (roomName.trim() || "會議室").slice(0, 22);
+    const titleSize = displayName.length > 14 ? 54 : 68;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `bold ${titleSize}px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif`;
+    ctx.fillText(displayName, 640, 74);
+
+    ctx.fillStyle = "#38bdf8";
+    ctx.font =
+      'bold 24px "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif';
+    ctx.fillText(`CONFERENCE ROOM · ${capacity} 人獨立會議空間`, 640, 138);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function buildStandbyScreenTexture(
@@ -73,24 +119,29 @@ function buildStandbyScreenTexture(
     ctx.fillText(
       `VIRTUAL PROJECTION SCREEN · ${capacity} 人會議室`,
       512,
-      180
+      172
     );
 
     ctx.fillStyle = "#ffffff";
     ctx.font = 'bold 58px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
-    ctx.fillText(roomName, 512, 268);
+    ctx.fillText(roomName, 512, 258);
 
     ctx.fillStyle = "#94a3b8";
     ctx.font = '23px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
     ctx.fillText(
-      "點擊任一空椅子即可入座換位 · 點擊左側「離開會議室」大門可確認退出",
+      "點擊任一空椅子即可入座換位 · 點擊左側「離開會議室」大門退出",
       512,
-      352
+      336
     );
+
+    ctx.fillStyle = "#38bdf8";
+    ctx.font = 'bold 24px "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+    ctx.fillText("點擊此投影幕即可全螢幕放大檢視畫面", 512, 405);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  tex.needsUpdate = true;
   return tex;
 }
 
@@ -123,21 +174,36 @@ function RoomProjectionWall({
   capacity,
   northWallZ,
   stream,
+  hideHtmlOverlays,
+  onExpandProjection,
 }: {
   roomName: string;
   capacity: number;
   northWallZ: number;
   stream: MediaStream | null;
+  hideHtmlOverlays: boolean;
+  onExpandProjection: () => void;
 }) {
+  const [hovered, setHovered] = useState(false);
   const [videoTexture, setVideoTexture] = useState<THREE.VideoTexture | null>(
     null
   );
   const [standbyTexture, setStandbyTexture] =
     useState<THREE.CanvasTexture | null>(null);
+  const [titlePlaqueTex, setTitlePlaqueTex] =
+    useState<THREE.CanvasTexture | null>(null);
 
   useEffect(() => {
     const tex = buildStandbyScreenTexture(roomName, capacity);
     setStandbyTexture(tex);
+    return () => {
+      tex.dispose();
+    };
+  }, [capacity, roomName]);
+
+  useEffect(() => {
+    const tex = buildMeetingRoomTitlePlaqueTexture(roomName, capacity);
+    setTitlePlaqueTex(tex);
     return () => {
       tex.dispose();
     };
@@ -158,6 +224,7 @@ function RoomProjectionWall({
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
     setVideoTexture(tex);
 
     return () => {
@@ -168,25 +235,92 @@ function RoomProjectionWall({
   }, [stream]);
 
   return (
-    <group position={[0, 2.55, northWallZ + 0.22]}>
-      <mesh castShadow>
-        <boxGeometry args={[7.4, 4.1, 0.16]} />
-        <meshStandardMaterial
-          color="#0f172a"
-          roughness={0.35}
-          metalness={0.45}
-        />
-      </mesh>
-      <mesh position={[0, 0, 0.09]}>
-        <planeGeometry args={[7.05, 3.75]} />
-        {videoTexture ? (
-          <meshBasicMaterial map={videoTexture} toneMapped={false} />
-        ) : standbyTexture ? (
-          <meshBasicMaterial map={standbyTexture} toneMapped={false} />
-        ) : (
-          <meshStandardMaterial color="#0f172a" />
+    <group>
+      {/* Overhead Horizontal 3D Meeting Room Name Signboard mounted strictly ABOVE Projection Screen */}
+      <group position={[0, 5.02, northWallZ + 0.22]}>
+        <mesh castShadow>
+          <boxGeometry args={[6.5, 0.88, 0.14]} />
+          <meshStandardMaterial
+            color="#0f172a"
+            roughness={0.35}
+            metalness={0.48}
+          />
+        </mesh>
+        <mesh position={[0, 0, 0.078]}>
+          <planeGeometry args={[6.28, 0.76]} />
+          {titlePlaqueTex ? (
+            <meshBasicMaterial
+              key={`room-title-${titlePlaqueTex.uuid}`}
+              map={titlePlaqueTex}
+              toneMapped={false}
+            />
+          ) : (
+            <meshStandardMaterial color="#0f172a" />
+          )}
+        </mesh>
+      </group>
+
+      {/* Interactive Click-to-Expand Virtual Projection Screen */}
+      <group
+        position={[0, 2.38, northWallZ + 0.22]}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          setHovered(true);
+          document.body.style.cursor = "pointer";
+        }}
+        onPointerOut={() => {
+          setHovered(false);
+          document.body.style.cursor = "auto";
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          onExpandProjection();
+        }}
+      >
+        <mesh castShadow>
+          <boxGeometry args={[7.4, 3.92, 0.16]} />
+          <meshStandardMaterial
+            color={hovered ? "#1e293b" : "#0f172a"}
+            roughness={0.35}
+            metalness={0.45}
+            emissive={hovered ? "#0284c7" : "#000000"}
+            emissiveIntensity={hovered ? 0.22 : 0}
+          />
+        </mesh>
+        <mesh position={[0, 0, 0.09]}>
+          <planeGeometry args={[7.05, 3.6]} />
+          {videoTexture ? (
+            <meshBasicMaterial
+              key={`proj-video-${videoTexture.uuid}`}
+              map={videoTexture}
+              toneMapped={false}
+            />
+          ) : standbyTexture ? (
+            <meshBasicMaterial
+              key={`proj-standby-${standbyTexture.uuid}`}
+              map={standbyTexture}
+              toneMapped={false}
+            />
+          ) : (
+            <meshStandardMaterial color="#0f172a" />
+          )}
+        </mesh>
+
+        {hovered && !hideHtmlOverlays && (
+          <Html
+            position={[0, -1.55, 0.22]}
+            center
+            zIndexRange={[10, 0]}
+            style={{ pointerEvents: "none" }}
+          >
+            <div className="rounded-full border border-cyan-400/60 bg-slate-950/90 px-3 py-1 text-[11px] font-semibold whitespace-nowrap text-cyan-200 shadow-lg backdrop-blur-sm">
+              {stream
+                ? "點擊投影幕放大檢視即時分享畫面"
+                : "點擊開啟大尺寸投影幕檢視視窗"}
+            </div>
+          </Html>
         )}
-      </mesh>
+      </group>
     </group>
   );
 }
@@ -464,6 +598,7 @@ function MeetingRoomWorld({
   onMovePosition,
   onClickColleague,
   onRequestLeaveMeeting,
+  onExpandProjection,
 }: MeetingRoomScene3DProps) {
   const spec = useMemo(
     () => computeMeetingRoomLayout(room.capacity ?? 7),
@@ -502,7 +637,8 @@ function MeetingRoomWorld({
 
   return (
     <>
-      <color attach="background" args={[wallPalette.bgHex]} />
+      {/* Fixed crisp light environment background — intentionally independent of wall color */}
+      <color attach="background" args={["#f4f6f9"]} />
       <StudioEnvironment />
       <hemisphereLight args={["#ffffff", "#cbd5e1", 0.95]} />
       <ambientLight intensity={0.45} />
@@ -539,9 +675,9 @@ function MeetingRoomWorld({
         />
       </mesh>
 
-      {/* Architectural Walls (colored by Workspace wall_color) */}
-      <mesh position={[0, 2.35, spec.northWallZ - 0.12]} receiveShadow>
-        <boxGeometry args={[spec.roomWidth + 0.5, 4.7, 0.25]} />
+      {/* Architectural Walls (colored by room_themes.meeting.wall; tall North wall fits Title Signboard + Projection Screen) */}
+      <mesh position={[0, 2.9, spec.northWallZ - 0.12]} receiveShadow>
+        <boxGeometry args={[spec.roomWidth + 0.5, 5.8, 0.25]} />
         <meshStandardMaterial color={wallPalette.mainHex} roughness={0.85} />
       </mesh>
       <mesh
@@ -566,12 +702,14 @@ function MeetingRoomWorld({
         onClickDoor={onRequestLeaveMeeting}
       />
 
-      {/* Large Wall-Mounted Virtual Projection Screen */}
+      {/* Large Wall-Mounted Virtual Projection Screen + Overhead Room Name Signboard */}
       <RoomProjectionWall
         roomName={room.name}
         capacity={spec.capacity}
         northWallZ={spec.northWallZ}
         stream={activeProjectionStream}
+        hideHtmlOverlays={hideHtmlOverlays}
+        onExpandProjection={onExpandProjection}
       />
 
       {/* Dynamic-Length Clean Executive Conference Table (table runner removed — pure unified tabletop) */}
@@ -652,6 +790,7 @@ function MeetingRoomWorld({
             fixedRotationY={resolvedChair.rotY}
             displayName={peer.displayName}
             role={mem?.role ?? peer.role}
+            department={mem?.department || peer.department}
             jobTitle={mem?.job_title || peer.jobTitle}
             outfitColor={
               isSelf

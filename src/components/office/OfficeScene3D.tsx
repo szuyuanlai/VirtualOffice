@@ -625,7 +625,7 @@ function LoungeRestFloorMat3D({
 
   return (
     <group>
-      {/* Subtle Mint-Green Border Rim (#bbf7d0) */}
+      {/* Saturated Mint-Green Outer Trim Rim (#34d399) */}
       <mesh
         geometry={outerGeom}
         position={[centerX, 0.013, centerZ]}
@@ -633,12 +633,12 @@ function LoungeRestFloorMat3D({
         receiveShadow
       >
         <meshStandardMaterial
-          color="#bbf7d0"
-          roughness={0.88}
+          color="#34d399"
+          roughness={0.85}
           metalness={0.02}
         />
       </mesh>
-      {/* Main Soft Pale-Green Resting Floor Pad (#dcfce7) */}
+      {/* Main Lush Soft Mint / Grass Green Resting Floor Pad (#6ee7b7) */}
       <mesh
         geometry={innerGeom}
         position={[centerX, 0.019, centerZ]}
@@ -646,8 +646,8 @@ function LoungeRestFloorMat3D({
         receiveShadow
       >
         <meshStandardMaterial
-          color="#dcfce7"
-          roughness={0.88}
+          color="#6ee7b7"
+          roughness={0.85}
           metalness={0.02}
         />
       </mesh>
@@ -1454,10 +1454,10 @@ function DepartmentZoneBand3D({
           opacity={darkFloor ? 0.14 : 0.16}
         />
       </mesh>
-      {/* Painted Floor Stencil Department Name at Front Walkway Edge */}
+      {/* Painted Floor Stencil Department Name at Bottom South Aisle (facing Lounge walkway) */}
       {stencilTex && (
         <mesh
-          position={[band.centerX, 0.024, band.minZ + 0.54]}
+          position={[band.centerX, 0.024, band.maxZ - 0.58]}
           rotation={[-Math.PI / 2, 0, 0]}
         >
           <planeGeometry args={[3.9, 0.96]} />
@@ -1994,7 +1994,8 @@ function OfficeWorld({
 
   return (
     <>
-      <color attach="background" args={[wallPalette.bgHex]} />
+      {/* Fixed crisp light environment background — intentionally independent of wall color */}
+      <color attach="background" args={["#f4f6f9"]} />
       <StudioEnvironment />
       <hemisphereLight args={["#ffffff", "#dbe3ee", 0.95]} />
       <ambientLight intensity={0.45} />
@@ -2206,6 +2207,7 @@ function OfficeWorld({
         z={myPosition[1]}
         displayName={currentMember.display_name}
         role={currentMember.role}
+        department={currentMember.department}
         jobTitle={currentMember.job_title}
         outfitColor={myOutfitColor || currentMember.outfit_color || "#3b82f6"}
         statusNote={myPeer?.statusNote ?? currentMember.status_note}
@@ -2224,6 +2226,7 @@ function OfficeWorld({
             z={peer.z}
             displayName={peer.displayName}
             role={mem?.role ?? peer.role}
+            department={mem?.department || peer.department}
             jobTitle={mem?.job_title || peer.jobTitle}
             outfitColor={
               peer.outfitColor ||

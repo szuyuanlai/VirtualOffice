@@ -308,8 +308,8 @@ export function computeDynamicOfficeLayout(
       centerX: colX,
       minX: colX - 2.35,
       maxX: colX + 2.35,
-      minZ: managerStartZ - 2.9,
-      maxZ: localMaxZ + 0.45,
+      minZ: managerStartZ - 1.85,
+      maxZ: localMaxZ + 1.55,
     });
   });
 
@@ -318,7 +318,7 @@ export function computeDynamicOfficeLayout(
   const deptHalfWidth = totalDeptSpan / 2 + 5.2;
   const halfWidth = Math.max(minHalfWidth, deptHalfWidth);
 
-  const loungeMinZ = deepestDeptZ + 1.8;
+  const loungeMinZ = deepestDeptZ + 2.65;
   const loungeMaxZ = loungeMinZ + 5.6;
 
   const floorMinX = -halfWidth;
