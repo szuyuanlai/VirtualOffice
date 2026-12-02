@@ -804,7 +804,7 @@ function OwnerOfficeWorld({
         isMoving={ownerIsMoving}
         isSeated={
           !ownerIsMoving &&
-          Math.hypot(avatarPos[0] - 0.4, avatarPos[1] - -2.85) <= 0.48
+          Math.hypot(avatarPos[0] - 0.4, avatarPos[1] - -2.85) <= 0.3
         }
         statusNote={statusNote}
         isDnd={isDnd}

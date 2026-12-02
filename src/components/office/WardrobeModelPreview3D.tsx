@@ -3,7 +3,9 @@
 import React, {
   Component,
   Suspense,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode,
@@ -36,7 +38,10 @@ function PreviewActor({
   onAnimationsLoaded,
 }: Omit<WardrobeModelPreview3DProps, "onLoadError">) {
   const { scene, animations } = useGLTF(url);
-  const groupRef = useRef<THREE.Group | null>(null);
+  const pedestalRef = useRef<THREE.Group | null>(null);
+  const groundRef = useRef<THREE.Group | null>(null);
+  const animRootRef = useRef<THREE.Group | null>(null);
+  const tmpPedestalPosRef = useRef(new THREE.Vector3());
 
   // Extract deduplicated clip name list directly from useGLTF animations
   const clipNames = useMemo(
@@ -51,7 +56,7 @@ function PreviewActor({
     onLoadedRef.current(clipNames);
   }, [clipNames, url]);
 
-  const { clonedScene, scale, offset } = useMemo(() => {
+  const { clonedScene, scale, initialOffset } = useMemo(() => {
     const clone = SkeletonUtils.clone(scene);
     clone.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
@@ -61,19 +66,28 @@ function PreviewActor({
       }
     });
 
-    const box = computeVisibleAvatarBounds(clone);
-    const size = box.getSize(new THREE.Vector3());
-    const center = box.getCenter(new THREE.Vector3());
+    const rawBox = computeVisibleAvatarBounds(clone);
+    const rawSize = rawBox.getSize(new THREE.Vector3());
 
-    const safeY = size.y > 0.0001 ? size.y : 1;
-    const maxXZ = Math.max(size.x, size.z);
+    const safeY = rawSize.y > 0.0001 ? rawSize.y : 1;
+    const maxXZ = Math.max(rawSize.x, rawSize.z);
     const safeXZ = maxXZ > 0.0001 ? maxXZ : 1;
     const s = Math.min(1.72 / safeY, 1.45 / safeXZ);
+
+    // Measure post-scale visible sole min.y cleanly without mutating clone's native GLTF transforms
+    const measureGroup = new THREE.Group();
+    measureGroup.scale.setScalar(s);
+    measureGroup.add(clone);
+    measureGroup.updateMatrixWorld(true);
+
+    const scaledBox = computeVisibleAvatarBounds(measureGroup);
+    const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
+    measureGroup.remove(clone);
 
     return {
       clonedScene: clone,
       scale: s,
-      offset: [-center.x * s, -box.min.y * s, -center.z * s] as [
+      initialOffset: [-scaledCenter.x, -scaledBox.min.y, -scaledCenter.z] as [
         number,
         number,
         number
@@ -81,9 +95,39 @@ function PreviewActor({
     };
   }, [scene]);
 
-  const { actions } = useAnimations(animations, groupRef);
+  useLayoutEffect(() => {
+    const groundGrp = groundRef.current;
+    if (groundGrp) {
+      groundGrp.position.set(
+        initialOffset[0],
+        initialOffset[1],
+        initialOffset[2]
+      );
+      groundGrp.updateMatrixWorld(true);
+    }
+  }, [initialOffset]);
 
-  // Live preview of the user's currently chosen Idle or Move animation
+  const recalibratePreviewGround = useCallback(() => {
+    const pedestalGrp = pedestalRef.current;
+    const groundGrp = groundRef.current;
+    const animGrp = animRootRef.current;
+    if (!pedestalGrp || !groundGrp || !animGrp) return;
+
+    pedestalGrp.updateMatrixWorld(true);
+    const liveBox = computeVisibleAvatarBounds(animGrp);
+    if (liveBox.isEmpty() || !Number.isFinite(liveBox.min.y)) return;
+
+    const pedestalY = pedestalGrp.getWorldPosition(tmpPedestalPosRef.current).y;
+    const soleDeltaY = liveBox.min.y - pedestalY;
+    if (Math.abs(soleDeltaY) > 0.002) {
+      groundGrp.position.y -= soleDeltaY;
+      groundGrp.updateMatrixWorld(true);
+    }
+  }, []);
+
+  const { actions } = useAnimations(animations, animRootRef);
+
+  // Live preview of the user's currently chosen Idle or Move animation + post-animation ground calibration
   useEffect(() => {
     Object.values(actions).forEach((act) => act?.stop());
 
@@ -111,14 +155,34 @@ function PreviewActor({
       act.paused = true;
     }
 
+    const raf1 = requestAnimationFrame(() => recalibratePreviewGround());
+    let raf2: number | null = null;
+    const timer = setTimeout(() => {
+      raf2 = requestAnimationFrame(() => recalibratePreviewGround());
+    }, 200);
+
     return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+      clearTimeout(timer);
       Object.values(actions).forEach((act) => act?.stop());
     };
-  }, [actions, clipNames, idleAnimName, moveAnimName, previewMode]);
+  }, [
+    actions,
+    clipNames,
+    idleAnimName,
+    moveAnimName,
+    previewMode,
+    recalibratePreviewGround,
+  ]);
 
   return (
-    <group ref={groupRef} position={[0, -0.82, 0]}>
-      <primitive object={clonedScene} scale={scale} position={offset} />
+    <group ref={pedestalRef} position={[0, -0.82, 0]}>
+      <group ref={groundRef}>
+        <group ref={animRootRef} scale={scale}>
+          <primitive object={clonedScene} />
+        </group>
+      </group>
     </group>
   );
 }

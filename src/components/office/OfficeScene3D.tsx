@@ -2252,7 +2252,7 @@ function OfficeWorld({
               Math.hypot(
                 myPosition[0] - d.chairPos[0],
                 myPosition[1] - d.chairPos[2]
-              ) <= 0.45
+              ) <= 0.28
           )
         }
         statusNote={myPeer?.statusNote ?? currentMember.status_note}
@@ -2266,7 +2266,7 @@ function OfficeWorld({
         const mem = memberById.get(peer.memberId);
         const peerIsSeated = layout.desks.some(
           (d) =>
-            Math.hypot(peer.x - d.chairPos[0], peer.z - d.chairPos[2]) <= 0.45
+            Math.hypot(peer.x - d.chairPos[0], peer.z - d.chairPos[2]) <= 0.28
         );
         return (
           <AvatarMesh3D
