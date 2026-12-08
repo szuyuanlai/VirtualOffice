@@ -20,6 +20,7 @@ import {
   isDarkColor,
   normalizeBannerStyle,
 } from "@/lib/office-theme";
+import { getStatusIndicator } from "@/lib/format";
 import { AvatarMesh3D } from "./AvatarMesh3D";
 import { EastStickyNotesBoard3D } from "./EastStickyNotesBoard3D";
 import { CustomFloorMesh, StudioEnvironment } from "./StudioEnvironment";
@@ -57,6 +58,8 @@ export interface OfficeScene3DProps {
   myIdleAnimName?: string | null;
   myMoveAnimName?: string | null;
   myModelYOffset?: number | null;
+  myStatusNote?: string;
+  myIsDnd?: boolean;
   activeMembers: WorkspaceMember[];
   myPosition: [number, number];
   teleportSeq: number;
@@ -1192,12 +1195,18 @@ function DeskUnit3D({
   desk,
   deskColor,
   isMine,
+  occupantStatusHex,
+  occupantStatusLabel,
+  occupantStatusDotClass,
   hideHtmlOverlays,
   onClickDesk,
 }: {
   desk: DynamicDeskPlacement;
   deskColor: string;
   isMine: boolean;
+  occupantStatusHex?: string;
+  occupantStatusLabel?: string;
+  occupantStatusDotClass?: string;
   hideHtmlOverlays: boolean;
   onClickDesk: (member: WorkspaceMember) => void;
 }) {
@@ -1353,6 +1362,17 @@ function DeskUnit3D({
               />
             </mesh>
           )}
+          {/* Real-time Monitor Corner Status LED synced with Occupant Status */}
+          {occupant && occupantStatusHex && (
+            <mesh position={[-0.39, 1.35, 0.032]}>
+              <sphereGeometry args={[0.032, 12, 12]} />
+              <meshStandardMaterial
+                color={occupantStatusHex}
+                emissive={occupantStatusHex}
+                emissiveIntensity={0.85}
+              />
+            </mesh>
+          )}
         </group>
 
         {/* Keyboard */}
@@ -1375,13 +1395,29 @@ function DeskUnit3D({
           <Html
             position={[0, 1.72, 0]}
             center
-            distanceFactor={16}
             zIndexRange={[10, 0]}
             style={{ pointerEvents: "none" }}
           >
-            <div className="rounded-lg border border-slate-700/80 bg-slate-950/90 px-2.5 py-0.5 text-[10px] whitespace-nowrap text-slate-200 shadow-lg">
-              {desk.seatId || desk.department}
-              {occupant ? ` · ${occupant.display_name}` : " · 空位"}
+            <div
+              style={{
+                backgroundColor: "rgba(2, 6, 23, 0.9)",
+                borderColor: "rgba(148, 163, 184, 0.35)",
+              }}
+              className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[10px] whitespace-nowrap text-slate-100 shadow-lg"
+            >
+              {occupant && occupantStatusDotClass && (
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${occupantStatusDotClass}`}
+                />
+              )}
+              <span>
+                {desk.seatId || desk.department}
+                {occupant
+                  ? ` · ${occupant.display_name}${
+                      occupantStatusLabel ? `（${occupantStatusLabel}）` : ""
+                    }`
+                  : " · 空位"}
+              </span>
             </div>
           </Html>
         )}
@@ -1810,6 +1846,8 @@ function OfficeWorld({
   myIdleAnimName = null,
   myMoveAnimName = null,
   myModelYOffset = 0,
+  myStatusNote,
+  myIsDnd,
   activeMembers,
   myPosition,
   teleportSeq,
@@ -2137,16 +2175,53 @@ function OfficeWorld({
       ))}
 
       {/* Dynamic Desks (2x Perpendicular Manager Desk w/ Front Dept Plaque + Face-to-Face Even Employee Desks) */}
-      {layout.desks.map((desk) => (
-        <DeskUnit3D
-          key={desk.key}
-          desk={desk}
-          deskColor={resolvedTheme.desk}
-          isMine={desk.member?.id === currentMember.id}
-          hideHtmlOverlays={hideHtmlOverlays}
-          onClickDesk={onClickDesk}
-        />
-      ))}
+      {layout.desks.map((desk) => {
+        const occ = desk.member;
+        const isMineDesk = occ?.id === currentMember.id;
+        let occStatusHex: string | undefined;
+        let occStatusLabel: string | undefined;
+        let occStatusDotClass: string | undefined;
+        if (occ) {
+          const occPeer = peers[occ.id];
+          const dbMs = occ.updated_at ? Date.parse(occ.updated_at) || 0 : 0;
+          const peerMs = occPeer?.statusUpdatedAt ?? 0;
+          const usePeer =
+            Boolean(occPeer) && (peerMs > 0 ? peerMs >= dbMs : dbMs === 0);
+          const occDnd = isMineDesk
+            ? myIsDnd ?? currentMember.is_dnd
+            : usePeer
+            ? occPeer!.isDnd
+            : occ.is_dnd;
+          const occNote = isMineDesk
+            ? myStatusNote ?? currentMember.status_note
+            : usePeer
+            ? occPeer!.statusNote
+            : occ.status_note;
+          const ind = getStatusIndicator(occDnd, occNote);
+          occStatusHex = isMineDesk || occPeer ? ind.hex : "#64748b";
+          occStatusLabel =
+            isMineDesk || occPeer
+              ? occDnd
+                ? "勿擾中"
+                : ind.label
+              : "離線";
+          occStatusDotClass =
+            isMineDesk || occPeer ? ind.dotClass : "bg-slate-500";
+        }
+        return (
+          <DeskUnit3D
+            key={desk.key}
+            desk={desk}
+            deskColor={resolvedTheme.desk}
+            isMine={isMineDesk}
+            occupantStatusHex={occStatusHex}
+            occupantStatusLabel={occStatusLabel}
+            occupantStatusDotClass={occStatusDotClass}
+            hideHtmlOverlays={hideHtmlOverlays}
+            onClickDesk={onClickDesk}
+          />
+        );
+      })}
 
       {/* Dynamic Shared Lounge Buffer Area (South of Departments) with Soft Pale-Green Resting Mat */}
       <group>
@@ -2258,8 +2333,10 @@ function OfficeWorld({
               ) <= 0.28
           )
         }
-        statusNote={myPeer?.statusNote ?? currentMember.status_note}
-        isDnd={myPeer?.isDnd ?? currentMember.is_dnd}
+        statusNote={
+          myStatusNote ?? myPeer?.statusNote ?? currentMember.status_note
+        }
+        isDnd={myIsDnd ?? myPeer?.isDnd ?? currentMember.is_dnd}
         isSelf
         hideHtmlOverlays={hideHtmlOverlays}
       />
@@ -2271,6 +2348,15 @@ function OfficeWorld({
           (d) =>
             Math.hypot(peer.x - d.chairPos[0], peer.z - d.chairPos[2]) <= 0.28
         );
+        const dbMs = mem?.updated_at ? Date.parse(mem.updated_at) || 0 : 0;
+        const peerMs = peer.statusUpdatedAt ?? 0;
+        const usePeerStatus = peerMs > 0 ? peerMs >= dbMs : dbMs === 0;
+        const resolvedPeerNote = usePeerStatus
+          ? peer.statusNote
+          : mem?.status_note || peer.statusNote;
+        const resolvedPeerDnd = usePeerStatus
+          ? peer.isDnd
+          : mem?.is_dnd ?? peer.isDnd;
         return (
           <AvatarMesh3D
             key={peer.memberId}
@@ -2291,8 +2377,8 @@ function OfficeWorld({
             moveAnimName={peer.moveAnimName ?? mem?.move_anim_name ?? null}
             modelYOffset={peer.modelYOffset ?? mem?.model_y_offset ?? 0}
             isSeated={peerIsSeated}
-            statusNote={peer.statusNote}
-            isDnd={peer.isDnd}
+            statusNote={resolvedPeerNote}
+            isDnd={resolvedPeerDnd}
             isSelf={false}
             hideHtmlOverlays={hideHtmlOverlays}
             onClick={mem ? () => onClickColleague(mem) : undefined}

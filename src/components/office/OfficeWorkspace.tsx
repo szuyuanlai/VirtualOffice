@@ -255,6 +255,7 @@ export function OfficeWorkspace({
   const [statusNote, setStatusNote] = useState(
     initialCurrentMember.status_note || "在線工作中"
   );
+  const lastLocalStatusWriteAtRef = useRef<number>(0);
   const [myOutfitColor, setMyOutfitColor] = useState(
     initialCurrentMember.outfit_color || "#3b82f6"
   );
@@ -658,6 +659,11 @@ export function OfficeWorkspace({
         setMyModelYOffset(
           typeof mine.model_y_offset === "number" ? mine.model_y_offset : 0
         );
+        // Sync externally updated status (e.g. from another tab) without stomping an in-flight local write
+        if (Date.now() - lastLocalStatusWriteAtRef.current > 1500) {
+          setStatusNote(mine.status_note || "在線工作中");
+          setIsDnd(Boolean(mine.is_dnd));
+        }
       }
     }
   }, [currentMember.id, router, supabase, webrtc, workspace.id]);
@@ -692,6 +698,24 @@ export function OfficeWorkspace({
             router.push("/removed");
             router.refresh();
             return;
+          }
+          if (updated?.id) {
+            setAllMembers((prev) =>
+              prev.map((m) =>
+                m.id === updated.id ? { ...m, ...updated } : m
+              )
+            );
+            if (
+              updated.id === currentMember.id &&
+              Date.now() - lastLocalStatusWriteAtRef.current > 1500
+            ) {
+              if (typeof updated.status_note === "string") {
+                setStatusNote(updated.status_note || "在線工作中");
+              }
+              if (typeof updated.is_dnd === "boolean") {
+                setIsDnd(updated.is_dnd);
+              }
+            }
           }
           void refreshMembers();
         }
@@ -776,24 +800,39 @@ export function OfficeWorkspace({
     workspace.id,
   ]);
 
-  // Update status_note & DND mode in DB
+  // Update status_note & DND mode in DB + immediate local & Presence sync
   const handleUpdateStatus = useCallback(
     async (nextNote: string, nextDnd: boolean) => {
-      setStatusNote(nextNote);
+      const normalizedNote = nextNote.trim() || "在線工作中";
+      const nowIso = new Date().toISOString();
+      lastLocalStatusWriteAtRef.current = Date.now();
+      setStatusNote(normalizedNote);
       setIsDnd(nextDnd);
       setCurrentMemberState((prev) =>
-        prev ? { ...prev, status_note: nextNote, is_dnd: nextDnd } : prev
+        prev
+          ? {
+              ...prev,
+              status_note: normalizedNote,
+              is_dnd: nextDnd,
+              updated_at: nowIso,
+            }
+          : prev
       );
       setAllMembers((prev) =>
         prev.map((m) =>
           m.id === currentMember.id
-            ? { ...m, status_note: nextNote, is_dnd: nextDnd }
+            ? {
+                ...m,
+                status_note: normalizedNote,
+                is_dnd: nextDnd,
+                updated_at: nowIso,
+              }
             : m
         )
       );
       await supabase
         .from("workspace_members")
-        .update({ status_note: nextNote, is_dnd: nextDnd })
+        .update({ status_note: normalizedNote, is_dnd: nextDnd })
         .eq("id", currentMember.id);
     },
     [currentMember.id, supabase]
@@ -1609,6 +1648,8 @@ export function OfficeWorkspace({
             myIdleAnimName={myIdleAnimName}
             myMoveAnimName={myMoveAnimName}
             myModelYOffset={myModelYOffset}
+            myStatusNote={statusNote}
+            myIsDnd={isDnd}
             mySeatIndex={myMeetingSeatIndex}
             myPosition={myMeetingPos}
             teleportSeq={meetingTeleportSeq}
@@ -1669,6 +1710,8 @@ export function OfficeWorkspace({
             myIdleAnimName={myIdleAnimName}
             myMoveAnimName={myMoveAnimName}
             myModelYOffset={myModelYOffset}
+            myStatusNote={statusNote}
+            myIsDnd={isDnd}
             activeMembers={activeMembers}
             myPosition={myPosition}
             teleportSeq={teleportSeq}
@@ -1826,6 +1869,9 @@ export function OfficeWorkspace({
           currentMember={currentMember}
           targetMember={deskTargetMember}
           livePresence={peers[deskTargetMember.id]}
+          selfStatusNote={statusNote}
+          selfIsDnd={isDnd}
+          onUpdateStatus={handleUpdateStatus}
           onClose={() => setDeskTargetId(null)}
           onStartDM={(id) => void handleStartDM(id)}
           onStartCall={handleStartPrivateCall}

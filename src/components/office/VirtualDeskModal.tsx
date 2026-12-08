@@ -27,6 +27,8 @@ import type {
   WorkspaceMember,
 } from "@/types/database";
 import {
+  Bell,
+  BellOff,
   Calendar,
   CheckSquare,
   Clock,
@@ -48,6 +50,14 @@ import {
   X,
 } from "lucide-react";
 
+const DESK_STATUS_PRESETS = [
+  "在線工作中",
+  "專注開發中",
+  "暫時離席",
+  "外出開會",
+  "午休中",
+];
+
 interface VirtualDeskModalProps {
   workspaceId: string;
   inviteCode: string;
@@ -55,6 +65,9 @@ interface VirtualDeskModalProps {
   currentMember: WorkspaceMember;
   targetMember: WorkspaceMember;
   livePresence?: PresenceUserState;
+  selfStatusNote?: string;
+  selfIsDnd?: boolean;
+  onUpdateStatus?: (note: string, dnd: boolean) => Promise<void>;
   onClose: () => void;
   onStartDM: (memberId: string) => void;
   onStartCall: (memberId: string, name: string) => void;
@@ -75,6 +88,9 @@ export function VirtualDeskModal({
   currentMember,
   targetMember,
   livePresence,
+  selfStatusNote,
+  selfIsDnd,
+  onUpdateStatus,
   onClose,
   onStartDM,
   onStartCall,
@@ -87,10 +103,36 @@ export function VirtualDeskModal({
     targetMember
   );
 
-  const effectiveDnd = livePresence?.isDnd ?? targetMember.is_dnd;
-  const effectiveStatusNote =
-    livePresence?.statusNote ?? (targetMember.status_note || "在線工作中");
+  // Resolve freshest status:
+  // - Self always reads authoritative local state (zero stale Presence lag)
+  // - Colleagues pick whichever is newer between live Presence `statusUpdatedAt` and DB Realtime `updated_at`
+  const dbUpdatedMs = targetMember.updated_at
+    ? Date.parse(targetMember.updated_at) || 0
+    : 0;
+  const presenceStatusMs = livePresence?.statusUpdatedAt ?? 0;
+  const preferPresenceForPeer =
+    Boolean(livePresence) &&
+    (presenceStatusMs > 0 ? presenceStatusMs >= dbUpdatedMs : dbUpdatedMs === 0);
+
+  const effectiveDnd = isSelf
+    ? selfIsDnd ?? currentMember.is_dnd
+    : preferPresenceForPeer
+    ? livePresence!.isDnd
+    : targetMember.is_dnd;
+
+  const effectiveStatusNote = isSelf
+    ? selfStatusNote ?? (currentMember.status_note || "在線工作中")
+    : preferPresenceForPeer
+    ? livePresence!.statusNote || "在線工作中"
+    : targetMember.status_note || "在線工作中";
+
   const statusIndicator = getStatusIndicator(effectiveDnd, effectiveStatusNote);
+  const [draftStatusNote, setDraftStatusNote] = useState(effectiveStatusNote);
+  const [savingStatus, setSavingStatus] = useState(false);
+
+  useEffect(() => {
+    setDraftStatusNote(effectiveStatusNote);
+  }, [effectiveStatusNote]);
 
   const [tab, setTab] = useState<"todos" | "calendar" | "files">("todos");
   const [loading, setLoading] = useState(canViewPrivate);
@@ -1032,9 +1074,9 @@ export function VirtualDeskModal({
               )}
             </div>
 
-            {/* Public Status Summary */}
+            {/* Public Status Summary (interactive quick-edit for Self; live real-time readout for Colleagues) */}
             <div className="rounded-2xl border border-slate-800 bg-slate-950/75 p-4 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-slate-300">目前狀態備註</span>
                 <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
                   <span
@@ -1043,14 +1085,109 @@ export function VirtualDeskModal({
                   {effectiveDnd ? "勿擾中" : statusIndicator.label}
                 </span>
               </div>
-              <div className="mt-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2.5 text-slate-100">
-                {effectiveStatusNote}
-              </div>
-              <p className="mt-2 text-[11px] text-slate-500">
-                {effectiveDnd
-                  ? "對方目前開啟勿擾模式，語音請求會被自動攔截，建議改傳文字訊息。"
-                  : "點擊上方按鈕可直接發起 1對1 私訊或私密語音通話。"}
-              </p>
+
+              {isSelf && onUpdateStatus ? (
+                <div className="mt-2.5 space-y-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {DESK_STATUS_PRESETS.map((preset) => {
+                      const presetDot = getStatusIndicator(false, preset).dotClass;
+                      const active = effectiveStatusNote === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={savingStatus}
+                          onClick={() => {
+                            setDraftStatusNote(preset);
+                            setSavingStatus(true);
+                            void onUpdateStatus(preset, effectiveDnd).finally(() =>
+                              setSavingStatus(false)
+                            );
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                            active
+                              ? "bg-indigo-600 text-white"
+                              : "bg-slate-900 text-slate-300 hover:bg-slate-800"
+                          }`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${presetDot}`} />
+                          <span>{preset}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setSavingStatus(true);
+                      void onUpdateStatus(
+                        draftStatusNote.trim() || "在線工作中",
+                        effectiveDnd
+                      ).finally(() => setSavingStatus(false));
+                    }}
+                    className="flex gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={draftStatusNote}
+                      onChange={(e) => setDraftStatusNote(e.target.value)}
+                      placeholder="自訂狀態備註..."
+                      className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingStatus}
+                      className="rounded-xl bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-60"
+                    >
+                      套用
+                    </button>
+                  </form>
+
+                  <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                      {effectiveDnd ? (
+                        <BellOff className="h-3.5 w-3.5 text-red-400" />
+                      ) : (
+                        <Bell className="h-3.5 w-3.5 text-emerald-400" />
+                      )}
+                      勿擾模式 (DND)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingStatus}
+                      onClick={() => {
+                        setSavingStatus(true);
+                        void onUpdateStatus(
+                          effectiveStatusNote,
+                          !effectiveDnd
+                        ).finally(() => setSavingStatus(false));
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                        effectiveDnd
+                          ? "bg-red-500 text-white hover:bg-red-400"
+                          : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      }`}
+                    >
+                      {effectiveDnd ? "已開啟" : "開啟"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="mt-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2.5 text-slate-100">
+                    {effectiveStatusNote}
+                  </div>
+                  <p className="mt-2 text-[11px] text-slate-500">
+                    {effectiveDnd
+                      ? "對方目前開啟勿擾模式，語音請求會被自動攔截，建議改傳文字訊息。"
+                      : livePresence
+                      ? "對方目前在線，點擊上方按鈕可直接發起 1對1 私訊或私密語音通話。"
+                      : "對方目前離線，仍可透過上方私訊按鈕留言。"}
+                  </p>
+                </>
+              )}
             </div>
           </div>
         </div>

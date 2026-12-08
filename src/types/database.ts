@@ -228,6 +228,7 @@ export interface PresenceUserState {
   status: PresenceStatus;
   statusNote: string;
   isDnd: boolean;
+  statusUpdatedAt?: number;
   inMeetingAudio: boolean;
   meetingMuted?: boolean;
   isSharingScreen: boolean;

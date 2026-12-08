@@ -53,9 +53,19 @@ export function useOfficePresence({
 }: UseOfficePresenceParams) {
   const supabase = useMemo(() => createClient(), []);
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const isSubscribedRef = useRef<boolean>(false);
   const lastTrackAtRef = useRef<number>(0);
   const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStatusSigRef = useRef<string>(`${isDnd}|${statusNote}`);
+  const statusUpdatedAtRef = useRef<number>(Date.now());
   const [peers, setPeers] = useState<Record<string, PresenceUserState>>({});
+
+  // Track exact timestamp whenever statusNote or isDnd actually changes
+  const currentStatusSig = `${isDnd}|${statusNote}`;
+  if (currentStatusSig !== lastStatusSigRef.current) {
+    lastStatusSigRef.current = currentStatusSig;
+    statusUpdatedAtRef.current = Date.now();
+  }
 
   const computeStatus = useCallback((): PresenceStatus => {
     if (isDnd) return "dnd";
@@ -90,6 +100,7 @@ export function useOfficePresence({
       status: computeStatus(),
       statusNote,
       isDnd,
+      statusUpdatedAt: statusUpdatedAtRef.current,
       inMeetingAudio,
       meetingMuted,
       isSharingScreen,
@@ -165,22 +176,40 @@ export function useOfficePresence({
           }
         }
       });
+      // Always keep our own presence entry aligned with the latest local state (zero stale echo regression)
+      const selfLatest = latestPayloadRef.current;
+      if (
+        !next[currentMember.id] ||
+        (selfLatest.statusUpdatedAt ?? 0) >=
+          (next[currentMember.id].statusUpdatedAt ?? 0)
+      ) {
+        next[currentMember.id] = {
+          ...(next[currentMember.id] ?? selfLatest),
+          ...selfLatest,
+        };
+      }
       setPeers(next);
     };
+
+    isSubscribedRef.current = false;
 
     ch.on("presence", { event: "sync" }, syncPresence)
       .on("presence", { event: "join" }, syncPresence)
       .on("presence", { event: "leave" }, syncPresence)
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
+          isSubscribedRef.current = true;
           lastTrackAtRef.current = Date.now();
           await ch.track(latestPayloadRef.current);
+        } else if (status === "CLOSED" || status === "CHANNEL_ERROR") {
+          isSubscribedRef.current = false;
         }
       });
 
     channelRef.current = ch;
 
     return () => {
+      isSubscribedRef.current = false;
       if (pendingTimerRef.current) {
         clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
@@ -193,22 +222,34 @@ export function useOfficePresence({
     };
   }, [currentMember.id, isClockedIn, supabase, workspaceId]);
 
-  // Throttled broadcast whenever position or status fields change
+  const lastTrackedStatusRef = useRef<string>(currentStatusSig);
+
+  // Throttled broadcast for coords; IMMEDIATE broadcast + optimistic local sync for status/DND changes
   useEffect(() => {
-    if (!isClockedIn || !channelRef.current) return;
+    if (!isClockedIn) return;
+
+    const payload = buildPayload();
+    setPeers((prev) => ({
+      ...prev,
+      [currentMember.id]: payload,
+    }));
+
+    if (!channelRef.current || !isSubscribedRef.current) return;
+
+    const statusChanged = lastTrackedStatusRef.current !== currentStatusSig;
+    lastTrackedStatusRef.current = currentStatusSig;
 
     const now = Date.now();
     const elapsed = now - lastTrackAtRef.current;
-    const payload = buildPayload();
 
     const push = () => {
       lastTrackAtRef.current = Date.now();
-      if (channelRef.current) {
+      if (channelRef.current && isSubscribedRef.current) {
         void channelRef.current.track(latestPayloadRef.current);
       }
     };
 
-    if (elapsed >= 90) {
+    if (statusChanged || elapsed >= 90) {
       if (pendingTimerRef.current) {
         clearTimeout(pendingTimerRef.current);
         pendingTimerRef.current = null;
@@ -221,7 +262,7 @@ export function useOfficePresence({
         push();
       }, 90 - elapsed);
     }
-  }, [buildPayload, isClockedIn]);
+  }, [buildPayload, currentMember.id, currentStatusSig, isClockedIn]);
 
   const onlineList = useMemo(() => Object.values(peers), [peers]);
 

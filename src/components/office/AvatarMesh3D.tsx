@@ -184,12 +184,15 @@ export function AvatarMesh3D({
     : isSeated
     ? 0.14
     : 0;
-  const effectiveCustomHeight = Math.max(2.0, customModelHeight);
+  const effectiveCustomHeight = Math.min(
+    CUSTOM_AVATAR_TARGET_HEIGHT + 0.35,
+    Math.max(2.0, customModelHeight)
+  );
   const labelPosY = hasCustomModel
     ? effectiveCustomHeight +
       seatedOffsetY +
       resolvedUserModelYOffset +
-      (showMicStatus ? 0.78 : 0.48)
+      (showMicStatus ? 0.68 : 0.4)
     : (role === "owner"
         ? showMicStatus
           ? 2.28
@@ -426,8 +429,8 @@ export function AvatarMesh3D({
         defaultAvatarBody
       )}
 
-      {/* Overhead Screen-Space <Html> Label (zIndexRange={[10, 0]} strictly below z-50 modals;
-          omits distanceFactor so backdrop-blur-sm never glitches or vanishes in Chromium) */}
+      {/* Overhead Screen-Space <Html> Label (always visible for every person: semi-transparent box with status dot + name;
+          explicitly omits backdrop-filter inside translated <Html> so Chromium/Edge GPU compositing never hides it) */}
       {!hideHtmlOverlays && (
         <Html
           position={[0, labelPosY, 0]}
@@ -443,11 +446,17 @@ export function AvatarMesh3D({
                 onClick();
               }
             }}
-            className="relative flex cursor-pointer flex-col items-center gap-1 select-none"
+            className="relative flex cursor-pointer flex-col items-center gap-1.5 select-none"
           >
             {/* Hover Detailed Info Card (Department + Full Name/Job Title + Full Status) */}
             {isHovered && (
-              <div className="pointer-events-none absolute bottom-full left-1/2 mb-2 min-w-[168px] -translate-x-1/2 rounded-2xl border border-white/15 bg-slate-950/90 px-3 py-2 text-left text-white shadow-2xl backdrop-blur-md">
+              <div
+                style={{
+                  backgroundColor: "rgba(2, 6, 23, 0.92)",
+                  borderColor: "rgba(255, 255, 255, 0.2)",
+                }}
+                className="pointer-events-none absolute bottom-full left-1/2 mb-2 min-w-[168px] -translate-x-1/2 rounded-2xl border px-3 py-2 text-left text-white shadow-2xl"
+              >
                 <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-indigo-300">
                   <span>部門</span>
                   <span className="truncate font-semibold text-slate-100">
@@ -473,16 +482,20 @@ export function AvatarMesh3D({
               </div>
             )}
 
-            {/* Meeting Room: Always-Visible Translucent Circular Microphone Status Badge */}
+            {/* Meeting Room: Always-Visible Semi-Transparent Circular Microphone Status Badge */}
             {showMicStatus && (
               <span
                 title={isMicOpen ? "開麥發言中" : "關麥中（已靜音）"}
                 aria-label={isMicOpen ? "開麥中" : "關麥中"}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur-sm text-white shadow-md transition-colors ${
-                  isMicOpen
-                    ? "border-emerald-400/70 bg-emerald-500/40"
-                    : "border-red-400/70 bg-red-500/40"
-                }`}
+                style={{
+                  backgroundColor: isMicOpen
+                    ? "rgba(16, 185, 129, 0.65)"
+                    : "rgba(239, 68, 68, 0.65)",
+                  borderColor: isMicOpen
+                    ? "rgba(110, 231, 183, 0.85)"
+                    : "rgba(252, 165, 165, 0.85)",
+                }}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border text-white shadow-md transition-colors"
               >
                 {isMicOpen ? (
                   <Mic
@@ -498,12 +511,22 @@ export function AvatarMesh3D({
               </span>
             )}
 
-            {/* Minimalist Translucent Name Pill: ONLY Status Color Dot + Display Name */}
-            <div className="flex items-center gap-1.5 rounded-full border border-white/15 bg-slate-900/55 px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white/95 shadow-sm backdrop-blur-sm transition hover:border-white/30 hover:bg-slate-900/75">
+            {/* Always-Visible Overhead Semi-Transparent Box: Status Dot + Display Name */}
+            <div
+              style={{
+                backgroundColor: isHovered
+                  ? "rgba(15, 23, 42, 0.86)"
+                  : "rgba(15, 23, 42, 0.68)",
+                borderColor: isHovered
+                  ? "rgba(255, 255, 255, 0.45)"
+                  : "rgba(255, 255, 255, 0.28)",
+              }}
+              className="flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-white shadow-lg transition-colors"
+            >
               <span
-                className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
+                className={`h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/45 ${statusDotClass}`}
               />
-              <span>
+              <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.6)]">
                 {displayName}
                 {isSelf ? " (我)" : ""}
               </span>

@@ -37,6 +37,8 @@ export interface MeetingRoomScene3DProps {
   myIdleAnimName?: string | null;
   myMoveAnimName?: string | null;
   myModelYOffset?: number | null;
+  myStatusNote?: string;
+  myIsDnd?: boolean;
   mySeatIndex: number | null;
   myPosition: [number, number];
   teleportSeq: number;
@@ -598,6 +600,8 @@ function MeetingRoomWorld({
   myIdleAnimName = null,
   myMoveAnimName = null,
   myModelYOffset = 0,
+  myStatusNote,
+  myIsDnd,
   mySeatIndex,
   attendees,
   activeMembers,
@@ -827,8 +831,22 @@ function MeetingRoomWorld({
             }
             isMoving={false}
             isSeated
-            statusNote={peer.statusNote || "開會中"}
-            isDnd={peer.isDnd}
+            statusNote={
+              isSelf
+                ? myStatusNote ?? currentMember.status_note ?? "開會中"
+                : (peer.statusUpdatedAt ?? 0) >=
+                  (mem?.updated_at ? Date.parse(mem.updated_at) || 0 : 0)
+                ? peer.statusNote || "開會中"
+                : mem?.status_note || peer.statusNote || "開會中"
+            }
+            isDnd={
+              isSelf
+                ? myIsDnd ?? currentMember.is_dnd
+                : (peer.statusUpdatedAt ?? 0) >=
+                  (mem?.updated_at ? Date.parse(mem.updated_at) || 0 : 0)
+                ? peer.isDnd
+                : mem?.is_dnd ?? peer.isDnd
+            }
             isSelf={isSelf}
             hideHtmlOverlays={hideHtmlOverlays}
             showMicStatus
