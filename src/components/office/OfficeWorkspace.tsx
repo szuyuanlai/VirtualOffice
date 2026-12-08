@@ -13,6 +13,7 @@ import {
   getMemberSpawnPosition,
 } from "@/lib/office-layout";
 import { normalizeRoomThemes } from "@/lib/office-theme";
+import { ensureWorkspaceE2EEKey } from "@/utils/crypto";
 import { useOfficePresence } from "@/hooks/useOfficePresence";
 import { useChatSystem } from "@/hooks/useChatSystem";
 import { useWebRTC } from "@/hooks/useWebRTC";
@@ -121,6 +122,7 @@ interface StatusPopupAlert {
 
 interface OfficeWorkspaceProps {
   workspace: Workspace;
+  workspaceJoinPassword?: string | null;
   initialCurrentMember: WorkspaceMember;
   initialMembers: WorkspaceMember[];
   authAvatarUrl?: string | null;
@@ -128,6 +130,7 @@ interface OfficeWorkspaceProps {
 
 export function OfficeWorkspace({
   workspace,
+  workspaceJoinPassword = null,
   initialCurrentMember,
   initialMembers,
   authAvatarUrl = null,
@@ -138,6 +141,9 @@ export function OfficeWorkspace({
   const [workspaceState, setWorkspaceState] = useState<Workspace | null>(
     workspace
   );
+  const [resolvedJoinPassword, setResolvedJoinPassword] = useState<
+    string | null
+  >(workspaceJoinPassword ?? null);
   const [allMembers, setAllMembers] =
     useState<WorkspaceMember[]>(initialMembers);
   const [currentMemberState, setCurrentMemberState] =
@@ -150,6 +156,39 @@ export function OfficeWorkspace({
   // Non-null fallbacks solely for unconditional hook calls while tearing down on leave/logout
   const activeWorkspace = workspaceState ?? workspace;
   const currentMember = currentMemberState ?? initialCurrentMember;
+
+  // Fully automatic background E2EE key derivation on entering office (zero manual password input)
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      let effectivePassword = workspaceJoinPassword?.trim() || "";
+      if (!effectivePassword) {
+        const { data: secretRow } = await supabase
+          .from("workspace_secrets")
+          .select("join_password")
+          .eq("workspace_id", activeWorkspace.id)
+          .maybeSingle();
+        if (cancelled) return;
+        effectivePassword = secretRow?.join_password?.trim() || "";
+        if (effectivePassword) {
+          setResolvedJoinPassword(effectivePassword);
+        }
+      }
+      await ensureWorkspaceE2EEKey(
+        activeWorkspace.id,
+        effectivePassword || activeWorkspace.id,
+        activeWorkspace.invite_code
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeWorkspace.id,
+    activeWorkspace.invite_code,
+    supabase,
+    workspaceJoinPassword,
+  ]);
 
   const activeMembers = useMemo(
     () => allMembers.filter((m) => m.status === "active"),
@@ -408,6 +447,8 @@ export function OfficeWorkspace({
   // Multimedia Chat & Floating Interactive Popup Notification Engine
   const chat = useChatSystem({
     workspaceId: activeWorkspace.id,
+    inviteCode: activeWorkspace.invite_code,
+    joinPassword: resolvedJoinPassword,
     currentMember,
     allMembers,
     peers,
@@ -1781,6 +1822,7 @@ export function OfficeWorkspace({
         <VirtualDeskModal
           workspaceId={workspace.id}
           inviteCode={workspaceState.invite_code}
+          joinPassword={resolvedJoinPassword}
           currentMember={currentMember}
           targetMember={deskTargetMember}
           livePresence={peers[deskTargetMember.id]}
@@ -1806,13 +1848,12 @@ export function OfficeWorkspace({
       <VirtualPhoneDrawer
         open={chatOpen}
         onClose={() => setChatOpen(false)}
-        workspaceId={workspaceState.id}
-        inviteCode={workspaceState.invite_code}
-        e2eeReady={chat.e2eeReady}
         currentMember={currentMember}
         allMembers={allMembers}
+        memberMap={chat.memberMap}
         peers={peers}
         channels={chat.channels}
+        channelMembers={chat.channelMembers}
         activeChannelId={activeChannelId}
         onSelectChannel={(id) => setActiveChannelId(id)}
         getChannelTitle={chat.getChannelTitle}
@@ -1827,6 +1868,8 @@ export function OfficeWorkspace({
         onSendVoice={chat.sendVoiceMessage}
         onOpenDM={chat.openOrCreateDM}
         onCreateGroup={chat.createGroupChannel}
+        onUpdateGroup={chat.updateGroupChannel}
+        onInviteGroupMembers={chat.inviteMembersToGroup}
       />
 
       {/* East-Wall Anonymous Sticky Notes Modal */}

@@ -173,6 +173,7 @@ export interface ChatChannel {
   id: string;
   workspace_id: string;
   name: string | null;
+  avatar_url?: string | null;
   type: ChannelType;
   is_default: boolean;
   direct_key: string | null;

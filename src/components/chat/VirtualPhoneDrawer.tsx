@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  formatMemberDeptTitle,
   formatMemberDisplayName,
-  formatRoleLabel,
   formatSupabaseError,
   formatTimeShort,
   getStatusIndicator,
@@ -11,6 +11,7 @@ import {
 import { formatMessagePreview } from "@/hooks/useChatSystem";
 import { UserAvatar } from "@/components/common/UserAvatar";
 import type {
+  ChannelMemberRow,
   ChatChannel,
   ChatMessage,
   PresenceUserState,
@@ -18,33 +19,77 @@ import type {
 } from "@/types/database";
 import { MessageBubble } from "./MessageBubble";
 import { VoiceRecorderButton } from "./VoiceRecorderButton";
-import { deriveAndSaveWorkspaceE2EEKey } from "@/utils/crypto";
 import {
+  Camera,
+  Check,
   CheckSquare,
   Hash,
-  KeyRound,
   Loader2,
   Lock,
   Paperclip,
+  Save,
   Search,
   Send,
+  Settings,
   Smartphone,
   Square,
+  Trash2,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
 
+function GroupAvatar({
+  avatarUrl,
+  name,
+  sizeClass = "h-10 w-10",
+  iconClass = "h-4 w-4",
+}: {
+  avatarUrl?: string | null;
+  name?: string | null;
+  sizeClass?: string;
+  iconClass?: string;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
+
+  if (avatarUrl && !imgFailed) {
+    return (
+      <div
+        className={`${sizeClass} shrink-0 overflow-hidden rounded-full bg-slate-800 ring-1 ring-white/15`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={avatarUrl}
+          alt={name || "群組頭像"}
+          onError={() => setImgFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`${sizeClass} flex shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300`}
+    >
+      <Hash className={iconClass} />
+    </div>
+  );
+}
+
 interface VirtualPhoneDrawerProps {
   open: boolean;
   onClose: () => void;
-  workspaceId: string;
-  inviteCode: string;
-  e2eeReady: boolean;
   currentMember: WorkspaceMember;
   allMembers: WorkspaceMember[];
+  memberMap: Map<string, WorkspaceMember>;
   peers: Record<string, PresenceUserState>;
   channels: ChatChannel[];
+  channelMembers: ChannelMemberRow[];
   activeChannelId: string | null;
   onSelectChannel: (id: string) => void;
   getChannelTitle: (ch: ChatChannel) => string;
@@ -63,18 +108,29 @@ interface VirtualPhoneDrawerProps {
   ) => Promise<void>;
   onOpenDM: (otherMemberId: string) => Promise<string>;
   onCreateGroup: (name: string, memberIds: string[]) => Promise<string>;
+  onUpdateGroup: (
+    channelId: string,
+    updates: {
+      name?: string;
+      avatarFile?: File | null;
+      removeAvatar?: boolean;
+    }
+  ) => Promise<ChatChannel>;
+  onInviteGroupMembers: (
+    channelId: string,
+    memberIds: string[]
+  ) => Promise<number>;
 }
 
 export function VirtualPhoneDrawer({
   open,
   onClose,
-  workspaceId,
-  inviteCode,
-  e2eeReady,
   currentMember,
   allMembers,
+  memberMap,
   peers,
   channels,
+  channelMembers,
   activeChannelId,
   onSelectChannel,
   getChannelTitle,
@@ -89,6 +145,8 @@ export function VirtualPhoneDrawer({
   onSendVoice,
   onOpenDM,
   onCreateGroup,
+  onUpdateGroup,
+  onInviteGroupMembers,
 }: VirtualPhoneDrawerProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -107,40 +165,29 @@ export function VirtualPhoneDrawer({
   );
   const [creatingGroup, setCreatingGroup] = useState(false);
 
+  // Group Settings & Invite Members modal state (custom non-default groups only)
+  const [groupManageOpen, setGroupManageOpen] = useState(false);
+  const [editGroupName, setEditGroupName] = useState("");
+  const [editAvatarFile, setEditAvatarFile] = useState<File | null>(null);
+  const [editAvatarPreviewUrl, setEditAvatarPreviewUrl] = useState<
+    string | null
+  >(null);
+  const [removeGroupAvatar, setRemoveGroupAvatar] = useState(false);
+  const [savingGroupInfo, setSavingGroupInfo] = useState(false);
+  const [inviteSelectedIds, setInviteSelectedIds] = useState<string[]>([]);
+  const [invitingMembers, setInvitingMembers] = useState(false);
+  const [groupManageNotice, setGroupManageNotice] = useState<string | null>(
+    null
+  );
+  const [groupManageError, setGroupManageError] = useState<string | null>(null);
+
   const [lightboxImage, setLightboxImage] = useState<{
     url: string;
     name?: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Local E2EE password unlock popover (when accessing from a new browser/device)
-  const [unlockOpen, setUnlockOpen] = useState(false);
-  const [unlockPw, setUnlockPw] = useState("");
-  const [unlockBusy, setUnlockBusy] = useState(false);
-
-  async function handleUnlockE2EE(e: React.FormEvent) {
-    e.preventDefault();
-    if (!unlockPw.trim()) return;
-    setUnlockBusy(true);
-    setError(null);
-    try {
-      await deriveAndSaveWorkspaceE2EEKey(workspaceId, unlockPw.trim(), inviteCode);
-      setUnlockPw("");
-      setUnlockOpen(false);
-    } catch (err) {
-      setError(formatSupabaseError(err, "衍生本機加密金鑰失敗"));
-    } finally {
-      setUnlockBusy(false);
-    }
-  }
-
   const feedEndRef = useRef<HTMLDivElement | null>(null);
-
-  const memberMap = useMemo(() => {
-    const map = new Map<string, WorkspaceMember>();
-    allMembers.forEach((m) => map.set(m.id, m));
-    return map;
-  }, [allMembers]);
 
   const activeColleagues = useMemo(
     () =>
@@ -156,6 +203,7 @@ export function VirtualPhoneDrawer({
     return activeColleagues.filter(
       (col) =>
         col.display_name.toLowerCase().includes(q) ||
+        (col.department ?? "").toLowerCase().includes(q) ||
         (col.job_title ?? "").toLowerCase().includes(q)
     );
   }, [activeColleagues, dmSearch]);
@@ -170,6 +218,54 @@ export function VirtualPhoneDrawer({
     [activeChannel, getDirectPeerMember]
   );
 
+  const isCustomGroup = Boolean(
+    activeChannel &&
+      activeChannel.type === "group" &&
+      !activeChannel.is_default
+  );
+
+  // Members currently inside activeChannel (for Group Settings + member count)
+  const activeChannelMemberIdSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeChannel) return set;
+    channelMembers.forEach((cm) => {
+      if (cm.channel_id === activeChannel.id) {
+        set.add(cm.member_id);
+      }
+    });
+    return set;
+  }, [activeChannel, channelMembers]);
+
+  const currentGroupMembers = useMemo(() => {
+    if (!activeChannel || activeChannel.type !== "group") return [];
+    const list: WorkspaceMember[] = [];
+    activeChannelMemberIdSet.forEach((mid) => {
+      const m = memberMap.get(mid);
+      if (m && m.status === "active") list.push(m);
+    });
+    return list;
+  }, [activeChannel, activeChannelMemberIdSet, memberMap]);
+
+  const uninvitedColleagues = useMemo(() => {
+    if (!isCustomGroup) return [];
+    return allMembers.filter(
+      (m) => m.status === "active" && !activeChannelMemberIdSet.has(m.id)
+    );
+  }, [activeChannelMemberIdSet, allMembers, isCustomGroup]);
+
+  // Close Group Manage modal & clean up blob URL if channel changes or drawer closes
+  useEffect(() => {
+    setGroupManageOpen(false);
+  }, [activeChannelId, open]);
+
+  useEffect(() => {
+    return () => {
+      if (editAvatarPreviewUrl) {
+        URL.revokeObjectURL(editAvatarPreviewUrl);
+      }
+    };
+  }, [editAvatarPreviewUrl]);
+
   useEffect(() => {
     if (open) {
       feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -177,6 +273,131 @@ export function VirtualPhoneDrawer({
   }, [messages.length, activeChannelId, open]);
 
   if (!open) return null;
+
+  function openGroupManageModal() {
+    if (!activeChannel || !isCustomGroup) return;
+    if (editAvatarPreviewUrl) {
+      URL.revokeObjectURL(editAvatarPreviewUrl);
+      setEditAvatarPreviewUrl(null);
+    }
+    setEditGroupName(activeChannel.name || "");
+    setEditAvatarFile(null);
+    setRemoveGroupAvatar(false);
+    setInviteSelectedIds([]);
+    setGroupManageNotice(null);
+    setGroupManageError(null);
+    setGroupManageOpen(true);
+  }
+
+  function handleSelectGroupAvatarFile(
+    e: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setGroupManageError(null);
+    setGroupManageNotice(null);
+
+    if (!file.type.startsWith("image/")) {
+      setGroupManageError("請選擇圖片檔案（PNG / JPG / WebP / GIF）");
+      e.target.value = "";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setGroupManageError("群組頭像圖片不可超過 5 MB");
+      e.target.value = "";
+      return;
+    }
+
+    if (editAvatarPreviewUrl) {
+      URL.revokeObjectURL(editAvatarPreviewUrl);
+    }
+    const nextPreview = URL.createObjectURL(file);
+    setEditAvatarFile(file);
+    setEditAvatarPreviewUrl(nextPreview);
+    setRemoveGroupAvatar(false);
+    e.target.value = "";
+  }
+
+  async function handleSaveGroupInfo(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeChannel || !isCustomGroup || savingGroupInfo) return;
+    const trimmedName = editGroupName.trim();
+    if (!trimmedName) {
+      setGroupManageError("群組名稱不可為空白");
+      return;
+    }
+
+    setSavingGroupInfo(true);
+    setGroupManageError(null);
+    setGroupManageNotice(null);
+    try {
+      await onUpdateGroup(activeChannel.id, {
+        name: trimmedName,
+        avatarFile: editAvatarFile,
+        removeAvatar: removeGroupAvatar,
+      });
+      if (editAvatarPreviewUrl) {
+        URL.revokeObjectURL(editAvatarPreviewUrl);
+        setEditAvatarPreviewUrl(null);
+      }
+      setEditAvatarFile(null);
+      setRemoveGroupAvatar(false);
+      setGroupManageNotice("群組名稱與頭像已更新，所有成員畫面即時同步！");
+    } catch (err) {
+      setGroupManageError(
+        formatSupabaseError(
+          err,
+          "更新群組資料失敗，請確認已執行 supabase/update_chat_v8.sql"
+        )
+      );
+    } finally {
+      setSavingGroupInfo(false);
+    }
+  }
+
+  function toggleInviteMember(memberId: string) {
+    setInviteSelectedIds((prev) =>
+      prev.includes(memberId)
+        ? prev.filter((id) => id !== memberId)
+        : [...prev, memberId]
+    );
+  }
+
+  async function handleInviteSubmit() {
+    if (
+      !activeChannel ||
+      !isCustomGroup ||
+      inviteSelectedIds.length === 0 ||
+      invitingMembers
+    ) {
+      return;
+    }
+
+    setInvitingMembers(true);
+    setGroupManageError(null);
+    setGroupManageNotice(null);
+    try {
+      const addedCount = await onInviteGroupMembers(
+        activeChannel.id,
+        inviteSelectedIds
+      );
+      setInviteSelectedIds([]);
+      setGroupManageNotice(
+        addedCount > 0
+          ? `已成功邀請 ${addedCount} 位同事加入群組，對方左側聊天列表將即時出現此群組！`
+          : "所選同事皆已在此群組內"
+      );
+    } catch (err) {
+      setGroupManageError(
+        formatSupabaseError(
+          err,
+          "邀請成員加入群組失敗，請確認已執行 supabase/update_chat_v8.sql"
+        )
+      );
+    } finally {
+      setInvitingMembers(false);
+    }
+  }
 
   async function handleSubmitText(e: React.FormEvent) {
     e.preventDefault();
@@ -261,10 +482,19 @@ export function VirtualPhoneDrawer({
       : "bg-slate-600"
     : undefined;
 
+  const activeDirectPeerDeptTitle =
+    activeDirectPeer && activeDirectPeer.status !== "removed"
+      ? formatMemberDeptTitle(activeDirectPeer)
+      : "";
+
+  const previewAvatarDisplayUrl = removeGroupAvatar
+    ? null
+    : editAvatarPreviewUrl ?? activeChannel?.avatar_url ?? null;
+
   return (
     <>
       <aside className="fixed right-4 bottom-24 z-30 flex h-[620px] max-h-[calc(100vh-7.5rem)] w-[780px] max-w-[95vw] flex-col overflow-hidden rounded-3xl border border-slate-700/90 bg-slate-900/95 shadow-2xl backdrop-blur-2xl">
-        {/* Top Window Bar with Clear Labeled Action Buttons */}
+        {/* Top Window Bar with Clean Automatic E2EE Label */}
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/80 px-4 py-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
@@ -273,29 +503,10 @@ export function VirtualPhoneDrawer({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-white">虛擬手機聊天室</h2>
-                <button
-                  type="button"
-                  onClick={() => setUnlockOpen((v) => !v)}
-                  title={
-                    e2eeReady
-                      ? "訊息於本機透過 AES-GCM 端對端加密後才傳送至資料庫（點擊可更換本機金鑰）"
-                      : "此裝置尚未載入本機加密金鑰，點擊輸入公司加入密碼解鎖"
-                  }
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
-                    e2eeReady
-                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                      : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                  }`}
-                >
-                  {e2eeReady ? (
-                    <Lock className="h-3 w-3" />
-                  ) : (
-                    <KeyRound className="h-3 w-3" />
-                  )}
-                  <span>
-                    {e2eeReady ? "端對端加密保護中" : "點此輸入密碼解鎖 E2EE"}
-                  </span>
-                </button>
+                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-400/90">
+                  <Lock className="h-3 w-3" />
+                  <span>端對端加密中</span>
+                </span>
               </div>
               <p className="hidden text-[10px] text-slate-400 sm:block">
                 即時文字、圖片、影片、檔案與語音訊息
@@ -347,34 +558,6 @@ export function VirtualPhoneDrawer({
           </div>
         </div>
 
-        {/* Optional Local E2EE Key Unlock Strip (never transmits key to server) */}
-        {unlockOpen && (
-          <form
-            onSubmit={handleUnlockE2EE}
-            className="flex flex-wrap items-center gap-2 border-b border-emerald-500/25 bg-emerald-950/35 px-4 py-2.5 text-xs"
-          >
-            <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-            <span className="text-[11px] text-emerald-200">
-              輸入公司加入密碼於本機衍生 AES-GCM 金鑰（絕不傳送至伺服器）：
-            </span>
-            <input
-              type="password"
-              value={unlockPw}
-              onChange={(e) => setUnlockPw(e.target.value)}
-              placeholder="公司加入密碼"
-              className="w-40 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white focus:border-emerald-400 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={unlockBusy || !unlockPw.trim()}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-            >
-              {unlockBusy && <Loader2 className="h-3 w-3 animate-spin" />}
-              套用金鑰
-            </button>
-          </form>
-        )}
-
         {/* Desktop LINE Two-Column Split Body */}
         <div className="relative flex min-h-0 flex-1">
           {/* LEFT COLUMN: Recent Chats List (260px) */}
@@ -383,7 +566,7 @@ export function VirtualPhoneDrawer({
               最近聊天 ({channels.length})
             </div>
 
-            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            <div className="flex-1 space-y-1 overflow-y-auto p-2">
               {loadingChannels ? (
                 <div className="flex items-center justify-center py-10 text-slate-500">
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -434,7 +617,7 @@ export function VirtualPhoneDrawer({
                           : "hover:bg-slate-800/70"
                       }`}
                     >
-                      {/* Avatar: Google Avatar + status dot for DM, # icon for Group */}
+                      {/* Avatar: Google Avatar + status dot for DM, Group Avatar or # icon for Group */}
                       {ch.type === "direct" && peerMember ? (
                         <UserAvatar
                           name={peerMember.display_name}
@@ -448,9 +631,12 @@ export function VirtualPhoneDrawer({
                           statusDotClass={peerStatusDot}
                         />
                       ) : (
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
-                          <Hash className="h-4 w-4" />
-                        </div>
+                        <GroupAvatar
+                          avatarUrl={ch.avatar_url}
+                          name={ch.name}
+                          sizeClass="h-10 w-10"
+                          iconClass="h-4 w-4"
+                        />
                       )}
 
                       <div className="min-w-0 flex-1">
@@ -489,7 +675,7 @@ export function VirtualPhoneDrawer({
           {/* RIGHT COLUMN: Main Conversation View OR Dedicated DM/Group Panel */}
           <div className="flex min-w-0 flex-1 flex-col bg-slate-900/50">
             {actionModal === "dm" ? (
-              /* MODE 1: Dedicated 1-on-1 Direct Message Picker (Click-to-chat, NO group inputs or checkboxes) */
+              /* MODE 1: Dedicated 1-on-1 Direct Message Picker */
               <div className="flex flex-1 flex-col overflow-hidden p-5">
                 <div className="mb-3 flex items-center justify-between">
                   <div>
@@ -516,7 +702,7 @@ export function VirtualPhoneDrawer({
                     type="text"
                     value={dmSearch}
                     onChange={(e) => setDmSearch(e.target.value)}
-                    placeholder="搜尋同事姓名或職稱..."
+                    placeholder="搜尋同事姓名、部門或職稱..."
                     className="w-full rounded-xl border border-slate-700 bg-slate-950/80 py-2 pr-3 pl-9 text-xs text-white placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
                   />
                 </div>
@@ -539,6 +725,7 @@ export function VirtualPhoneDrawer({
                         ? getStatusIndicator(p.isDnd, p.statusNote).dotClass
                         : "bg-slate-600";
                       const isOpening = openingDmId === col.id;
+                      const deptTitle = formatMemberDeptTitle(col);
 
                       return (
                         <button
@@ -560,16 +747,13 @@ export function VirtualPhoneDrawer({
                               statusDotClass={statusDot}
                             />
                             <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="truncate text-xs font-semibold text-white">
                                   {formatMemberDisplayName(col)}
                                 </span>
-                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                                  {formatRoleLabel(col.role)}
-                                </span>
-                                {col.job_title?.trim() && (
-                                  <span className="truncate rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                                    {col.job_title}
+                                {deptTitle && (
+                                  <span className="truncate rounded-full border border-indigo-400/20 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-200">
+                                    {deptTitle}
                                   </span>
                                 )}
                               </div>
@@ -595,7 +779,7 @@ export function VirtualPhoneDrawer({
                 </div>
               </div>
             ) : actionModal === "group" ? (
-              /* MODE 2: Dedicated Group Creation Form (Group Name Input + Multi-Select Checkboxes + Count) */
+              /* MODE 2: Dedicated Group Creation Form */
               <form
                 onSubmit={handleCreateGroupSubmit}
                 className="flex flex-1 flex-col overflow-hidden p-5"
@@ -661,6 +845,7 @@ export function VirtualPhoneDrawer({
                       const statusDot = p
                         ? getStatusIndicator(p.isDnd, p.statusNote).dotClass
                         : "bg-slate-600";
+                      const deptTitle = formatMemberDeptTitle(col);
 
                       return (
                         <button
@@ -687,16 +872,13 @@ export function VirtualPhoneDrawer({
                             statusDotClass={statusDot}
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="truncate text-xs font-semibold text-white">
                                 {col.display_name}
                               </span>
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                                {formatRoleLabel(col.role)}
-                              </span>
-                              {col.job_title?.trim() && (
-                                <span className="truncate text-[10px] text-indigo-300">
-                                  {col.job_title}
+                              {deptTitle && (
+                                <span className="truncate rounded-full border border-indigo-400/20 bg-indigo-500/15 px-2 py-0.5 text-[10px] text-indigo-200">
+                                  {deptTitle}
                                 </span>
                               )}
                             </div>
@@ -732,8 +914,8 @@ export function VirtualPhoneDrawer({
               <>
                 {/* Active Channel Header */}
                 {activeChannel ? (
-                  <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950/40 px-4 py-2.5">
-                    <div className="flex items-center gap-2.5">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/40 px-4 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
                       {activeChannel.type === "direct" && activeDirectPeer ? (
                         <UserAvatar
                           name={activeDirectPeer.display_name}
@@ -747,22 +929,33 @@ export function VirtualPhoneDrawer({
                           statusDotClass={activePeerStatusDot}
                         />
                       ) : (
-                        <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
-                          <Hash className="h-4 w-4" />
-                        </div>
+                        <GroupAvatar
+                          avatarUrl={activeChannel.avatar_url}
+                          name={activeChannel.name}
+                          sizeClass="h-8 w-8"
+                          iconClass="h-4 w-4"
+                        />
                       )}
-                      <div>
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                          <span>{getChannelTitle(activeChannel)}</span>
-                          {activeDirectPeer?.job_title?.trim() && (
-                            <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
-                              {activeDirectPeer.job_title}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-white">
+                          <span className="truncate">
+                            {getChannelTitle(activeChannel)}
+                          </span>
+                          {/* 1-on-1 DM: Translucent Department · Title Capsule Badge beside peer name */}
+                          {activeDirectPeerDeptTitle && (
+                            <span className="inline-flex items-center rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-200 backdrop-blur-sm">
+                              {activeDirectPeerDeptTitle}
                             </span>
                           )}
                         </div>
                         <div className="text-[10px] text-slate-400">
                           {activeChannel.type === "group"
-                            ? "群組頻道"
+                            ? activeChannel.is_default
+                              ? "全公司預設頻道"
+                              : `群組頻道 · ${Math.max(
+                                  1,
+                                  currentGroupMembers.length
+                                )} 位成員`
                             : activePeerPresence
                             ? activePeerPresence.statusNote || "在線工作中"
                             : activeDirectPeer?.status === "removed"
@@ -771,6 +964,19 @@ export function VirtualPhoneDrawer({
                         </div>
                       </div>
                     </div>
+
+                    {/* Group Settings / Invite Members button (ONLY for custom non-default groups) */}
+                    {isCustomGroup && (
+                      <button
+                        type="button"
+                        onClick={openGroupManageModal}
+                        title="修改群組名稱、頭像或邀請其他同事加入"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-indigo-400/60 hover:bg-indigo-500/15 hover:text-indigo-200"
+                      >
+                        <Settings className="h-3.5 w-3.5 text-indigo-400" />
+                        <span>群組設定 / 邀請</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="border-b border-slate-800 px-4 py-3 text-xs text-slate-400">
@@ -872,6 +1078,255 @@ export function VirtualPhoneDrawer({
           </div>
         </div>
       </aside>
+
+      {/* Group Settings & Invite Members Modal */}
+      {groupManageOpen && activeChannel && isCustomGroup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md">
+          <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-700/85 bg-slate-900/95 shadow-2xl">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
+                  <Settings className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">群組管理</h3>
+                  <p className="text-[11px] text-slate-400">
+                    變更群組頭像與名稱，或邀請尚未加入的同事進入群組
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGroupManageOpen(false)}
+                className="rounded-xl p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-5">
+              {groupManageNotice && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-200">
+                  <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>{groupManageNotice}</span>
+                </div>
+              )}
+
+              {groupManageError && (
+                <div className="rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+                  {groupManageError}
+                </div>
+              )}
+
+              {/* Section 1: Group Basic Info (Avatar + Name) */}
+              <form
+                onSubmit={handleSaveGroupInfo}
+                className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/70 p-4"
+              >
+                <div className="text-xs font-bold text-white">群組基本資料</div>
+
+                <div className="flex items-center gap-4">
+                  <GroupAvatar
+                    avatarUrl={previewAvatarDisplayUrl}
+                    name={editGroupName || activeChannel.name}
+                    sizeClass="h-16 w-16"
+                    iconClass="h-7 w-7"
+                  />
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-indigo-600/25 px-3 py-1.5 text-xs font-semibold text-indigo-200 ring-1 ring-indigo-500/40 transition hover:bg-indigo-600/35">
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>
+                          {previewAvatarDisplayUrl
+                            ? "更換群組頭像"
+                            : "上傳群組頭像"}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleSelectGroupAvatarFile}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {previewAvatarDisplayUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editAvatarPreviewUrl) {
+                              URL.revokeObjectURL(editAvatarPreviewUrl);
+                              setEditAvatarPreviewUrl(null);
+                            }
+                            setEditAvatarFile(null);
+                            setRemoveGroupAvatar(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 transition hover:border-rose-500/50 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>移除頭像</span>
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-400">
+                      支援 PNG / JPG / WebP 圖片（上限 5 MB），儲存後即時同步所有成員
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-[11px] font-semibold text-slate-300">
+                    群組名稱
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={editGroupName}
+                      onChange={(e) => setEditGroupName(e.target.value)}
+                      placeholder="輸入群組名稱"
+                      className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingGroupInfo || !editGroupName.trim()}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-55"
+                    >
+                      {savingGroupInfo ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      <span>儲存變更</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Section 2: Current Members + Invite Other Members */}
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/70 p-4">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-white">
+                    邀請其他成員加入群組
+                  </div>
+                  {inviteSelectedIds.length > 0 && (
+                    <span className="rounded-full bg-cyan-500/20 px-2.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                      已勾選 {inviteSelectedIds.length} 人
+                    </span>
+                  )}
+                </div>
+
+                {/* Compact Current Members Preview */}
+                {currentGroupMembers.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-medium text-slate-400">
+                      目前群組成員（{currentGroupMembers.length} 人）
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {currentGroupMembers.map((mem) => (
+                        <span
+                          key={mem.id}
+                          className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-200"
+                        >
+                          <span className="font-semibold">
+                            {mem.display_name}
+                          </span>
+                          <span className="text-slate-400">
+                            ({formatMemberDeptTitle(mem)})
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Uninvited Colleagues Multi-Select List */}
+                <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                  {uninvitedColleagues.length === 0 ? (
+                    <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 py-6 text-center text-xs text-slate-400">
+                      全公司所有在職同事皆已加入此群組
+                    </div>
+                  ) : (
+                    uninvitedColleagues.map((col) => {
+                      const checked = inviteSelectedIds.includes(col.id);
+                      const p = peers[col.id];
+                      const statusDot = p
+                        ? getStatusIndicator(p.isDnd, p.statusNote).dotClass
+                        : "bg-slate-600";
+                      const deptTitle = formatMemberDeptTitle(col);
+
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          onClick={() => toggleInviteMember(col.id)}
+                          className={`flex w-full items-center gap-3 rounded-2xl border px-3 py-2 text-left transition ${
+                            checked
+                              ? "border-cyan-500/60 bg-cyan-500/15"
+                              : "border-slate-800 bg-slate-900/70 hover:border-slate-700"
+                          }`}
+                        >
+                          {checked ? (
+                            <CheckSquare className="h-4 w-4 shrink-0 text-cyan-400" />
+                          ) : (
+                            <Square className="h-4 w-4 shrink-0 text-slate-500" />
+                          )}
+                          <UserAvatar
+                            name={col.display_name}
+                            avatarUrl={p?.avatarUrl || col.profiles?.avatar_url}
+                            avatarColor={col.profiles?.avatar_color}
+                            sizeClass="h-8 w-8"
+                            textClass="text-xs"
+                            statusDotClass={statusDot}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-white">
+                                {col.display_name}
+                              </span>
+                              {deptTitle && (
+                                <span className="truncate rounded-full border border-indigo-400/20 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-200">
+                                  {deptTitle}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {uninvitedColleagues.length > 0 && (
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      disabled={
+                        inviteSelectedIds.length === 0 || invitingMembers
+                      }
+                      onClick={() => void handleInviteSubmit()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {invitingMembers ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <UserPlus className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        邀請加入
+                        {inviteSelectedIds.length > 0
+                          ? ` (${inviteSelectedIds.length})`
+                          : ""}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Image Lightbox */}
       {lightboxImage && (

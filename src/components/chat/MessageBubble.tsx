@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import {
   formatDuration,
   formatFileSize,
+  formatMemberDeptTitle,
   formatMemberDisplayName,
   formatTimeShort,
 } from "@/lib/format";
@@ -122,6 +123,8 @@ export function MessageBubble({
 }: MessageBubbleProps) {
   const displayName = formatMemberDisplayName(sender, "前員工");
   const isRemoved = sender?.status === "removed";
+  const deptTitle =
+    !isMine && !isRemoved && sender ? formatMemberDeptTitle(sender) : "";
   const resolvedAvatar = senderAvatarUrl ?? sender?.profiles?.avatar_url ?? null;
 
   return (
@@ -148,17 +151,17 @@ export function MessageBubble({
           isMine ? "items-end" : "items-start"
         } gap-1`}
       >
-        <div className="flex items-center gap-1.5 px-1 text-[11px] text-slate-400">
+        <div className="flex flex-wrap items-center gap-1 px-1 text-[11px] text-slate-400">
           <span
             className={
-              isRemoved ? "italic text-slate-500" : "font-medium text-slate-300"
+              isRemoved ? "italic text-slate-500" : "font-medium text-slate-200"
             }
           >
             {isMine ? "我" : displayName}
           </span>
-          {!isMine && sender?.job_title?.trim() && !isRemoved && (
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
-              {sender.job_title}
+          {deptTitle && (
+            <span className="text-[10.5px] text-slate-400">
+              （{deptTitle}）
             </span>
           )}
           <span>·</span>

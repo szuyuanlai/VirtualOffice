@@ -28,6 +28,22 @@ export function formatRoleLabel(role: MemberRole): string {
   }
 }
 
+/**
+ * Formats a member's department & position label for chat headers, message bubbles,
+ * and group invite pickers (e.g. "綜合部 · 主管" or "研發部 · 前端工程師").
+ */
+export function formatMemberDeptTitle(
+  member:
+    | Pick<WorkspaceMember, "department" | "job_title" | "role">
+    | null
+    | undefined
+): string {
+  if (!member) return "";
+  const dept = member.department?.trim() || "綜合部";
+  const title = member.job_title?.trim() || formatRoleLabel(member.role);
+  return `${dept} · ${title}`;
+}
+
 export function canViewerAccessPrivateDesk(
   viewer: WorkspaceMember,
   target: WorkspaceMember

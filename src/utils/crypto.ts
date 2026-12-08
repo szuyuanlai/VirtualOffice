@@ -15,6 +15,8 @@ const PBKDF2_ITERATIONS = 120_000;
 const KEY_STORAGE_PREFIX = "vo_e2ee_key_";
 
 const keyMemoryCache = new Map<string, CryptoKey>();
+const keySeedSignatureCache = new Map<string, string>();
+const inFlightDerivations = new Map<string, Promise<CryptoKey | null>>();
 const keyChangeListeners = new Set<(workspaceId: string) => void>();
 
 function getSubtle(): SubtleCrypto | null {
@@ -161,6 +163,10 @@ export async function deriveAndSaveWorkspaceE2EEKey(
   const key = await deriveWorkspaceKey(joinPassword, inviteCode);
   const exported = await exportCryptoKeyToBase64(key);
   keyMemoryCache.set(workspaceId, key);
+  keySeedSignatureCache.set(
+    workspaceId,
+    `${joinPassword.trim()}::${inviteCode.trim().toUpperCase()}`
+  );
 
   try {
     window.localStorage.setItem(getE2EEStorageKey(workspaceId), exported);
@@ -169,6 +175,66 @@ export async function deriveAndSaveWorkspaceE2EEKey(
   }
   emitKeyChange(workspaceId);
   return key;
+}
+
+/**
+ * Fully automatic, silent background E2EE key provisioning for active workspace members.
+ * Uses `join_password` (falling back to `workspaceId` if empty) + `invite_code` salt to derive
+ * the deterministic 256-bit AES-GCM key locally, deduplicating concurrent calls and caching in `localStorage`.
+ */
+export async function ensureWorkspaceE2EEKey(
+  workspaceId: string,
+  joinPassword: string | null | undefined,
+  inviteCode: string | null | undefined
+): Promise<CryptoKey | null> {
+  if (!workspaceId) return null;
+  const subtle = getSubtle();
+  if (!subtle) return null;
+
+  const secretSeed = joinPassword?.trim() || workspaceId;
+  const saltSeed = (inviteCode?.trim() || workspaceId).toUpperCase();
+  const signature = `${secretSeed}::${saltSeed}`;
+
+  const existing = keyMemoryCache.get(workspaceId);
+  if (existing && keySeedSignatureCache.get(workspaceId) === signature) {
+    return existing;
+  }
+
+  const inflightKey = `${workspaceId}::${signature}`;
+  const pending = inFlightDerivations.get(inflightKey);
+  if (pending) return pending;
+
+  const task = (async () => {
+    try {
+      const key = await deriveWorkspaceKey(secretSeed, saltSeed);
+      const exported = await exportCryptoKeyToBase64(key);
+      const prevStored =
+        typeof window !== "undefined"
+          ? window.localStorage.getItem(getE2EEStorageKey(workspaceId))
+          : null;
+
+      keyMemoryCache.set(workspaceId, key);
+      keySeedSignatureCache.set(workspaceId, signature);
+
+      try {
+        window.localStorage.setItem(getE2EEStorageKey(workspaceId), exported);
+      } catch {
+        // Ignore private-browsing storage quota errors
+      }
+
+      if (!existing || prevStored !== exported) {
+        emitKeyChange(workspaceId);
+      }
+      return key;
+    } catch {
+      return loadWorkspaceE2EEKey(workspaceId);
+    } finally {
+      inFlightDerivations.delete(inflightKey);
+    }
+  })();
+
+  inFlightDerivations.set(inflightKey, task);
+  return task;
 }
 
 /**
@@ -197,6 +263,7 @@ export async function loadWorkspaceE2EEKey(
 
 export function clearWorkspaceE2EEKey(workspaceId: string): void {
   keyMemoryCache.delete(workspaceId);
+  keySeedSignatureCache.delete(workspaceId);
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(getE2EEStorageKey(workspaceId));
@@ -243,7 +310,7 @@ export async function decryptText(
 ): Promise<string> {
   if (!value || !isEncryptedPayload(value)) return value;
   if (!key) {
-    return "🔒 [已加密內容 — 請輸入公司加入密碼解鎖金鑰]";
+    return "🔒 [正在初始化端對端解密金鑰...]";
   }
 
   const subtle = getSubtle();
@@ -266,7 +333,7 @@ export async function decryptText(
     );
     return new TextDecoder().decode(plainBuffer);
   } catch {
-    return "🔒 [金鑰不符，無法解密此訊息（請確認公司加入密碼）]";
+    return "🔒 [無法解密此歷史加密訊息]";
   }
 }
 

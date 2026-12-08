@@ -28,11 +28,18 @@ export default async function OfficePage({ searchParams }: OfficePageProps) {
   const membership = state.selectedActiveMembership;
   const workspace = membership.workspaces;
 
-  const { data: members } = await supabase
-    .from("workspace_members")
-    .select("*, profiles(*)")
-    .eq("workspace_id", workspace.id)
-    .order("joined_at", { ascending: true });
+  const [{ data: members }, { data: secretRow }] = await Promise.all([
+    supabase
+      .from("workspace_members")
+      .select("*, profiles(*)")
+      .eq("workspace_id", workspace.id)
+      .order("joined_at", { ascending: true }),
+    supabase
+      .from("workspace_secrets")
+      .select("join_password")
+      .eq("workspace_id", workspace.id)
+      .maybeSingle(),
+  ]);
 
   const memberList = (members ?? []) as WorkspaceMember[];
   const baseCurrent =
@@ -77,6 +84,7 @@ export default async function OfficePage({ searchParams }: OfficePageProps) {
     <OfficeWorkspace
       key={workspace.id}
       workspace={workspace}
+      workspaceJoinPassword={secretRow?.join_password ?? null}
       initialCurrentMember={enrichedCurrent}
       initialMembers={syncedMemberList}
       authAvatarUrl={resolvedAvatarUrl}

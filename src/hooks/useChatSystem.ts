@@ -11,6 +11,7 @@ import {
 import {
   decryptText,
   encryptText,
+  ensureWorkspaceE2EEKey,
   isEncryptedPayload,
   loadWorkspaceE2EEKey,
   subscribeWorkspaceE2EEKeyChange,
@@ -43,6 +44,8 @@ export function formatMessagePreview(msg: ChatMessage | undefined): string {
 
 interface UseChatSystemParams {
   workspaceId: string;
+  inviteCode: string;
+  joinPassword?: string | null;
   currentMember: WorkspaceMember;
   allMembers: WorkspaceMember[];
   peers?: Record<string, PresenceUserState>;
@@ -54,6 +57,8 @@ interface UseChatSystemParams {
 
 export function useChatSystem({
   workspaceId,
+  inviteCode,
+  joinPassword = null,
   currentMember,
   allMembers,
   peers,
@@ -65,6 +70,7 @@ export function useChatSystem({
   const supabase = useMemo(() => createClient(), []);
   const [channels, setChannels] = useState<ChatChannel[]>([]);
   const [channelMembers, setChannelMembers] = useState<ChannelMemberRow[]>([]);
+  const [fetchedMembers, setFetchedMembers] = useState<WorkspaceMember[]>([]);
   const [messagesByChannel, setMessagesByChannel] = useState<
     Record<string, ChatMessage[]>
   >({});
@@ -79,11 +85,13 @@ export function useChatSystem({
   const [e2eeVersion, setE2eeVersion] = useState(0);
   const e2eeKeyRef = useRef<CryptoKey | null>(null);
 
-  // Hydrate workspace AES-GCM CryptoKey from browser localStorage (never fetched from Supabase)
+  // Automatic silent E2EE key derivation in background (join_password || workspaceId + invite_code)
   useEffect(() => {
     let cancelled = false;
     const syncKey = async () => {
-      const key = await loadWorkspaceE2EEKey(workspaceId);
+      const key =
+        (await ensureWorkspaceE2EEKey(workspaceId, joinPassword, inviteCode)) ??
+        (await loadWorkspaceE2EEKey(workspaceId));
       if (cancelled) return;
       e2eeKeyRef.current = key;
       setE2eeReady(Boolean(key));
@@ -101,27 +109,38 @@ export function useChatSystem({
       cancelled = true;
       unsub();
     };
-  }, [workspaceId]);
+  }, [inviteCode, joinPassword, workspaceId]);
 
   const decryptMessageRow = useCallback(
     async (msg: ChatMessage): Promise<ChatMessage> => {
       if (!msg.content || !isEncryptedPayload(msg.content)) return msg;
       const key =
-        e2eeKeyRef.current ?? (await loadWorkspaceE2EEKey(workspaceId));
+        e2eeKeyRef.current ??
+        (await ensureWorkspaceE2EEKey(workspaceId, joinPassword, inviteCode)) ??
+        (await loadWorkspaceE2EEKey(workspaceId));
       if (key && !e2eeKeyRef.current) {
         e2eeKeyRef.current = key;
       }
       const plain = await decryptText(msg.content, key);
       return { ...msg, content: plain };
     },
-    [workspaceId]
+    [inviteCode, joinPassword, workspaceId]
   );
 
   const memberMap = useMemo(() => {
     const map = new Map<string, WorkspaceMember>();
-    allMembers.forEach((m) => map.set(m.id, m));
+    fetchedMembers.forEach((m) => map.set(m.id, m));
+    allMembers.forEach((m) => {
+      const prev = map.get(m.id);
+      map.set(m.id, {
+        ...prev,
+        ...m,
+        department: m.department?.trim() || prev?.department?.trim() || "綜合部",
+        job_title: m.job_title ?? prev?.job_title ?? "",
+      });
+    });
     return map;
-  }, [allMembers]);
+  }, [allMembers, fetchedMembers]);
 
   // Fresh refs to completely eliminate Stale Closures in Realtime listeners
   const activeChannelRef = useRef(activeChannelId);
@@ -187,25 +206,36 @@ export function useChatSystem({
       } = await supabase.auth.getUser();
       if (!user) return;
 
-      const [{ data: chData }, { data: cmData }, { data: recentMsgs }] =
-        await Promise.all([
-          supabase
-            .from("channels")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("is_default", { ascending: false })
-            .order("created_at", { ascending: true }),
-          supabase.from("channel_members").select("*"),
-          supabase
-            .from("messages")
-            .select("*")
-            .eq("workspace_id", workspaceId)
-            .order("created_at", { ascending: false })
-            .limit(250),
-        ]);
+      const [
+        { data: chData },
+        { data: cmData },
+        { data: recentMsgs },
+        { data: memberRows },
+      ] = await Promise.all([
+        supabase
+          .from("channels")
+          .select("*")
+          .eq("workspace_id", workspaceId)
+          .order("is_default", { ascending: false })
+          .order("created_at", { ascending: true }),
+        supabase.from("channel_members").select("*"),
+        supabase
+          .from("messages")
+          .select("*")
+          .eq("workspace_id", workspaceId)
+          .order("created_at", { ascending: false })
+          .limit(250),
+        supabase
+          .from("workspace_members")
+          .select("*, profiles(*)")
+          .eq("workspace_id", workspaceId),
+      ]);
 
       const loadedChannels = (chData ?? []) as ChatChannel[];
       const loadedCMs = (cmData ?? []) as ChannelMemberRow[];
+      if (memberRows) {
+        setFetchedMembers(memberRows as WorkspaceMember[]);
+      }
       setChannels(loadedChannels);
       setChannelMembers(loadedCMs);
 
@@ -612,13 +642,51 @@ export function useChatSystem({
       .on(
         "postgres_changes",
         {
+          event: "UPDATE",
+          schema: "public",
+          table: "channels",
+          filter: `workspace_id=eq.${workspaceId}`,
+        },
+        (payload) => {
+          const updated = payload.new as Partial<ChatChannel> | undefined;
+          if (!updated?.id) return;
+          setChannels((prev) =>
+            prev.map((ch) =>
+              ch.id === updated.id ? { ...ch, ...updated } : ch
+            )
+          );
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
           event: "INSERT",
           schema: "public",
           table: "channel_members",
-          filter: `member_id=eq.${currentMember.id}`,
         },
-        () => {
-          void loadChannelsRef.current();
+        (payload) => {
+          const inserted = payload.new as ChannelMemberRow | undefined;
+          if (!inserted?.channel_id || !inserted?.member_id) return;
+          if (inserted.member_id === currentMember.id) {
+            // Current user was invited into a new group -> reload full channel list immediately
+            void loadChannelsRef.current();
+            return;
+          }
+          // Another colleague joined an existing channel we belong to -> update local member list live
+          if (channelsRef.current.some((c) => c.id === inserted.channel_id)) {
+            setChannelMembers((prev) => {
+              if (
+                prev.some(
+                  (cm) =>
+                    cm.channel_id === inserted.channel_id &&
+                    cm.member_id === inserted.member_id
+                )
+              ) {
+                return prev;
+              }
+              return [...prev, inserted];
+            });
+          }
         }
       )
       .subscribe();
@@ -662,9 +730,11 @@ export function useChatSystem({
       addOptimisticMessage(optimistic);
 
       try {
-        // Client-Side E2EE: encrypt plaintext into `enc:v1:<iv>:<ciphertext>` BEFORE writing to Supabase
+        // Automatic Client-Side E2EE: encrypt plaintext into `enc:v1:<iv>:<ciphertext>` BEFORE writing to Supabase
         const key =
-          e2eeKeyRef.current ?? (await loadWorkspaceE2EEKey(workspaceId));
+          e2eeKeyRef.current ??
+          (await ensureWorkspaceE2EEKey(workspaceId, joinPassword, inviteCode)) ??
+          (await loadWorkspaceE2EEKey(workspaceId));
         if (key && !e2eeKeyRef.current) {
           e2eeKeyRef.current = key;
         }
@@ -698,6 +768,8 @@ export function useChatSystem({
       addOptimisticMessage,
       commitOptimisticMessage,
       currentMember.id,
+      inviteCode,
+      joinPassword,
       markChannelRead,
       rollbackOptimisticMessage,
       supabase,
@@ -901,6 +973,126 @@ export function useChatSystem({
     [loadChannelsAndUnread, setActiveChannelId, supabase, workspaceId]
   );
 
+  // Update a custom group's name and/or avatar image (uploads avatar to `chat-media` & broadcasts via Realtime)
+  const updateGroupChannel = useCallback(
+    async (
+      channelId: string,
+      updates: {
+        name?: string;
+        avatarFile?: File | null;
+        removeAvatar?: boolean;
+      }
+    ): Promise<ChatChannel> => {
+      const target = channelsRef.current.find((c) => c.id === channelId);
+      if (!target || target.type !== "group" || target.is_default) {
+        throw new Error("僅自建群組頻道支援修改名稱與頭像");
+      }
+
+      const patch: { name?: string; avatar_url?: string | null } = {};
+
+      if (typeof updates.name === "string") {
+        const trimmedName = updates.name.trim();
+        if (!trimmedName) {
+          throw new Error("群組名稱不可為空白");
+        }
+        patch.name = trimmedName;
+      }
+
+      if (updates.avatarFile) {
+        const file = updates.avatarFile;
+        if (!file.type.startsWith("image/")) {
+          throw new Error("群組頭像僅支援圖片檔案（PNG / JPG / WebP / GIF）");
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          throw new Error("群組頭像圖片不可超過 5 MB");
+        }
+        const rawExt = file.name.split(".").pop()?.toLowerCase() || "png";
+        const safeExt = rawExt.replace(/[^a-z0-9]/g, "") || "png";
+        const storagePath = `${workspaceId}/${channelId}/group-avatar-${Date.now()}.${safeExt}`;
+
+        const { error: uploadErr } = await supabase.storage
+          .from("chat-media")
+          .upload(storagePath, file, {
+            contentType: file.type || "image/png",
+            upsert: false,
+          });
+        if (uploadErr) throw uploadErr;
+
+        const { data: pubData } = supabase.storage
+          .from("chat-media")
+          .getPublicUrl(storagePath);
+        patch.avatar_url = pubData.publicUrl;
+      } else if (updates.removeAvatar) {
+        patch.avatar_url = null;
+      }
+
+      if (Object.keys(patch).length === 0) {
+        return target;
+      }
+
+      const { data, error } = await supabase
+        .from("channels")
+        .update(patch)
+        .eq("id", channelId)
+        .select("*")
+        .single();
+
+      if (error) throw error;
+      const updatedChannel = data as ChatChannel;
+      setChannels((prev) =>
+        prev.map((ch) => (ch.id === channelId ? { ...ch, ...updatedChannel } : ch))
+      );
+      return updatedChannel;
+    },
+    [supabase, workspaceId]
+  );
+
+  // Invite additional workspace colleagues into a custom group channel
+  const inviteMembersToGroup = useCallback(
+    async (channelId: string, memberIds: string[]): Promise<number> => {
+      const target = channelsRef.current.find((c) => c.id === channelId);
+      if (!target || target.type !== "group" || target.is_default) {
+        throw new Error("僅自建群組頻道支援邀請成員");
+      }
+
+      const existingIds = new Set(
+        channelMembersRef.current
+          .filter((cm) => cm.channel_id === channelId)
+          .map((cm) => cm.member_id)
+      );
+      const uniqueNewIds = Array.from(new Set(memberIds)).filter(
+        (id) => id && !existingIds.has(id)
+      );
+      if (uniqueNewIds.length === 0) return 0;
+
+      const rows = uniqueNewIds.map((memberId) => ({
+        channel_id: channelId,
+        member_id: memberId,
+      }));
+
+      const { data, error } = await supabase
+        .from("channel_members")
+        .insert(rows)
+        .select("*");
+
+      if (error) throw error;
+      const insertedRows = (data ?? []) as ChannelMemberRow[];
+      if (insertedRows.length > 0) {
+        setChannelMembers((prev) => {
+          const seen = new Set(
+            prev.map((cm) => `${cm.channel_id}:${cm.member_id}`)
+          );
+          const additions = insertedRows.filter(
+            (cm) => !seen.has(`${cm.channel_id}:${cm.member_id}`)
+          );
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      }
+      return insertedRows.length;
+    },
+    [supabase]
+  );
+
   // Sort channels newest-message-first for the Desktop LINE left sidebar
   const sortedChannels = useMemo(() => {
     return [...channels].sort((a, b) => {
@@ -926,6 +1118,7 @@ export function useChatSystem({
   return {
     channels: sortedChannels,
     channelMembers,
+    memberMap,
     activeMessages,
     lastMessageByChannel,
     unreadCounts,
@@ -945,6 +1138,8 @@ export function useChatSystem({
     markChannelRead,
     openOrCreateDM,
     createGroupChannel,
+    updateGroupChannel,
+    inviteMembersToGroup,
     dismissToast,
   };
 }

@@ -195,12 +195,15 @@ CREATE TABLE IF NOT EXISTS public.channels (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   workspace_id UUID NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
   name TEXT,
+  avatar_url TEXT,
   type public.channel_type NOT NULL,
   is_default BOOLEAN NOT NULL DEFAULT FALSE,
   direct_key TEXT,
   created_by UUID REFERENCES public.workspace_members(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.channels REPLICA IDENTITY FULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_channels_workspace_direct_key
   ON public.channels (workspace_id, direct_key)
@@ -1349,11 +1352,15 @@ CREATE POLICY "workspaces_update_owner"
   USING (public.is_workspace_owner(id))
   WITH CHECK (public.is_workspace_owner(id));
 
--- 6.3 workspace_secrets (STRICTLY OWNER ONLY)
+-- 6.3 workspace_secrets (active workspace members & owner for automatic background E2EE key derivation)
 DROP POLICY IF EXISTS "workspace_secrets_select_owner" ON public.workspace_secrets;
-CREATE POLICY "workspace_secrets_select_owner"
+DROP POLICY IF EXISTS "workspace_secrets_select_active_member" ON public.workspace_secrets;
+CREATE POLICY "workspace_secrets_select_active_member"
   ON public.workspace_secrets FOR SELECT TO authenticated
-  USING (public.is_workspace_owner(workspace_id));
+  USING (
+    public.is_workspace_owner(workspace_id)
+    OR public.is_active_member(workspace_id)
+  );
 
 -- 6.4 workspace_members
 DROP POLICY IF EXISTS "workspace_members_select" ON public.workspace_members;
@@ -1459,11 +1466,46 @@ CREATE POLICY "channels_select_member"
   ON public.channels FOR SELECT TO authenticated
   USING (public.is_channel_member(id));
 
+DROP POLICY IF EXISTS "channels_update_group_member" ON public.channels;
+CREATE POLICY "channels_update_group_member"
+  ON public.channels FOR UPDATE TO authenticated
+  USING (
+    type = 'group'
+    AND is_default = FALSE
+    AND public.is_active_member(workspace_id)
+    AND public.is_channel_member(id)
+  )
+  WITH CHECK (
+    type = 'group'
+    AND is_default = FALSE
+    AND public.is_active_member(workspace_id)
+    AND public.is_channel_member(id)
+  );
+
 -- 6.10 channel_members
 DROP POLICY IF EXISTS "channel_members_select" ON public.channel_members;
 CREATE POLICY "channel_members_select"
   ON public.channel_members FOR SELECT TO authenticated
   USING (public.is_channel_member(channel_id));
+
+DROP POLICY IF EXISTS "channel_members_insert_group_invite" ON public.channel_members;
+CREATE POLICY "channel_members_insert_group_invite"
+  ON public.channel_members FOR INSERT TO authenticated
+  WITH CHECK (
+    public.is_channel_member(channel_id)
+    AND EXISTS (
+      SELECT 1
+      FROM public.channels c
+      JOIN public.workspace_members target_wm
+        ON target_wm.id = channel_members.member_id
+       AND target_wm.workspace_id = c.workspace_id
+       AND target_wm.status = 'active'
+      WHERE c.id = channel_members.channel_id
+        AND c.type = 'group'
+        AND c.is_default = FALSE
+        AND public.is_active_member(c.workspace_id)
+    )
+  );
 
 DROP POLICY IF EXISTS "channel_members_update_own_read" ON public.channel_members;
 CREATE POLICY "channel_members_update_own_read"
@@ -1700,7 +1742,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.desk_todos TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.desk_events TO authenticated;
 GRANT SELECT, INSERT, DELETE ON public.desk_submissions TO authenticated;
 GRANT SELECT, INSERT ON public.attendance_logs TO authenticated;
-GRANT SELECT, INSERT ON public.channels TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.channels TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON public.channel_members TO authenticated;
 GRANT SELECT, INSERT ON public.messages TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON public.meeting_rooms TO authenticated;
