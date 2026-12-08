@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
-import { Html } from "@react-three/drei";
 import * as THREE from "three";
 import { getStatusIndicator } from "@/lib/format";
+import { AvatarOverheadBadge3D } from "./AvatarOverheadBadge3D";
 import {
   CUSTOM_AVATAR_SEATED_Y_OFFSET,
   CUSTOM_AVATAR_TARGET_HEIGHT,
@@ -12,7 +12,6 @@ import {
   clampModelYOffset,
 } from "./CustomAvatarMesh";
 import type { MemberRole } from "@/types/database";
-import { Mic, MicOff } from "lucide-react";
 
 function normalizeAngleDelta(delta: number): number {
   let a = delta;
@@ -171,8 +170,6 @@ export function AvatarMesh3D({
       : "勿擾中"
     : trimmedNote;
 
-  const statusDotClass = indicator.dotClass;
-
   const hasCustomModel = Boolean(customModelUrl?.trim());
   const resolvedUserModelYOffset = hasCustomModel
     ? clampModelYOffset(modelYOffset)
@@ -188,18 +185,10 @@ export function AvatarMesh3D({
     CUSTOM_AVATAR_TARGET_HEIGHT + 0.35,
     Math.max(2.0, customModelHeight)
   );
+  // Bottom-center anchored Sprite Y: sits cleanly above head/crown/halo and expands upward
   const labelPosY = hasCustomModel
-    ? effectiveCustomHeight +
-      seatedOffsetY +
-      resolvedUserModelYOffset +
-      (showMicStatus ? 0.68 : 0.4)
-    : (role === "owner"
-        ? showMicStatus
-          ? 2.28
-          : 2.02
-        : showMicStatus
-        ? 2.12
-        : 1.88) + seatedOffsetY;
+    ? effectiveCustomHeight + seatedOffsetY + resolvedUserModelYOffset + 0.2
+    : (role === "owner" ? 1.84 : 1.7) + seatedOffsetY;
 
   // Built-in 3-Tier System Avatar (used directly when no custom `.glb` is set, or as Suspense/ErrorBoundary fallback)
   const defaultAvatarBody = (
@@ -429,111 +418,24 @@ export function AvatarMesh3D({
         defaultAvatarBody
       )}
 
-      {/* Overhead Screen-Space <Html> Label (always visible for every person: semi-transparent box with status dot + name;
-          explicitly omits backdrop-filter inside translated <Html> so Chromium/Edge GPU compositing never hides it) */}
-      {!hideHtmlOverlays && (
-        <Html
-          position={[0, labelPosY, 0]}
-          center
-          zIndexRange={[10, 0]}
-        >
-          <div
-            onMouseEnter={handleHoverEnter}
-            onMouseLeave={handleHoverLeave}
-            onClick={(e) => {
-              if (!isSelf && onClick) {
-                e.stopPropagation();
-                onClick();
-              }
-            }}
-            className="relative flex cursor-pointer flex-col items-center gap-1.5 select-none"
-          >
-            {/* Hover Detailed Info Card (Department + Full Name/Job Title + Full Status) */}
-            {isHovered && (
-              <div
-                style={{
-                  backgroundColor: "rgba(2, 6, 23, 0.92)",
-                  borderColor: "rgba(255, 255, 255, 0.2)",
-                }}
-                className="pointer-events-none absolute bottom-full left-1/2 mb-2 min-w-[168px] -translate-x-1/2 rounded-2xl border px-3 py-2 text-left text-white shadow-2xl"
-              >
-                <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-indigo-300">
-                  <span>部門</span>
-                  <span className="truncate font-semibold text-slate-100">
-                    {resolvedDepartment}
-                  </span>
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-[10px] text-slate-400">名稱</span>
-                  <span className="max-w-[150px] truncate font-bold text-white">
-                    {displayName}
-                    {jobTitle?.trim() ? ` · ${jobTitle.trim()}` : ""}
-                  </span>
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2 border-t border-white/10 pt-1 text-[10px]">
-                  <span className="text-slate-400">狀態</span>
-                  <span className="inline-flex max-w-[140px] items-center gap-1.5 font-semibold text-slate-100">
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
-                    />
-                    <span className="truncate">{resolvedStatusText}</span>
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Meeting Room: Always-Visible Semi-Transparent Circular Microphone Status Badge */}
-            {showMicStatus && (
-              <span
-                title={isMicOpen ? "開麥發言中" : "關麥中（已靜音）"}
-                aria-label={isMicOpen ? "開麥中" : "關麥中"}
-                style={{
-                  backgroundColor: isMicOpen
-                    ? "rgba(16, 185, 129, 0.65)"
-                    : "rgba(239, 68, 68, 0.65)",
-                  borderColor: isMicOpen
-                    ? "rgba(110, 231, 183, 0.85)"
-                    : "rgba(252, 165, 165, 0.85)",
-                }}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border text-white shadow-md transition-colors"
-              >
-                {isMicOpen ? (
-                  <Mic
-                    className="h-4 w-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
-                    strokeWidth={2.4}
-                  />
-                ) : (
-                  <MicOff
-                    className="h-4 w-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
-                    strokeWidth={2.4}
-                  />
-                )}
-              </span>
-            )}
-
-            {/* Always-Visible Overhead Semi-Transparent Box: Status Dot + Display Name */}
-            <div
-              style={{
-                backgroundColor: isHovered
-                  ? "rgba(15, 23, 42, 0.86)"
-                  : "rgba(15, 23, 42, 0.68)",
-                borderColor: isHovered
-                  ? "rgba(255, 255, 255, 0.45)"
-                  : "rgba(255, 255, 255, 0.28)",
-              }}
-              className="flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-white shadow-lg transition-colors"
-            >
-              <span
-                className={`h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/45 ${statusDotClass}`}
-              />
-              <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.6)]">
-                {displayName}
-                {isSelf ? " (我)" : ""}
-              </span>
-            </div>
-          </div>
-        </Html>
-      )}
+      {/* Always-Visible Pure WebGL Billboard Sprite: Semi-Transparent Status Dot + Name Box
+          (100% immune to React 19 + drei <Html> portal dropouts and automatically stays behind all HTML modals) */}
+      <AvatarOverheadBadge3D
+        y={labelPosY}
+        displayName={displayName}
+        isSelf={isSelf}
+        department={resolvedDepartment}
+        jobTitle={jobTitle}
+        statusText={resolvedStatusText}
+        statusHex={indicator.hex}
+        showMicStatus={showMicStatus}
+        isMicOpen={isMicOpen}
+        isHovered={isHovered}
+        hideHoverCard={hideHtmlOverlays}
+        onPointerOver={handleHoverEnter}
+        onPointerOut={handleHoverLeave}
+        onClick={!isSelf ? onClick : undefined}
+      />
     </group>
   );
 }
