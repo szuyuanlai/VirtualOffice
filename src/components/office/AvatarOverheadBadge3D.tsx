@@ -100,10 +100,10 @@ function buildOverheadBadgeTexture(params: {
     Math.max(176, Math.ceil(padX * 2 + dotRadius * 2 + dotGap + measuredTextWidth))
   );
 
-  const outerPadX = 16;
-  const outerPadBottom = 14;
-  const outerPadTop = 14;
-  const micSectionH = showMicStatus ? 94 : 0;
+  const outerPadX = 14;
+  const outerPadBottom = 6;
+  const outerPadTop = 10;
+  const micSectionH = showMicStatus ? 92 : 0;
 
   const canvasW = pillW + outerPadX * 2;
   const canvasH = outerPadTop + micSectionH + pillH + outerPadBottom;
@@ -212,8 +212,9 @@ function buildHoverDetailCardTexture(params: {
 }): { texture: THREE.CanvasTexture; width: number; height: number } {
   const { department, nameWithTitle, statusText, statusHex } = params;
 
-  const canvasW = 540;
-  const canvasH = 216;
+  // Large high-DPI card with big legible typography (renders ~265x110px on screen)
+  const canvasW = 760;
+  const canvasH = 310;
   const canvas = document.createElement("canvas");
   canvas.width = canvasW;
   canvas.height = canvasH;
@@ -222,80 +223,83 @@ function buildHoverDetailCardTexture(params: {
   if (ctx) {
     ctx.clearRect(0, 0, canvasW, canvasH);
 
-    const pad = 14;
+    const pad = 16;
     const cardW = canvasW - pad * 2;
     const cardH = canvasH - pad * 2;
 
     ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
-    ctx.shadowBlur = 16;
+    ctx.shadowColor = "rgba(0, 0, 0, 0.5)";
+    ctx.shadowBlur = 18;
     ctx.shadowOffsetY = 6;
-    drawRoundedRectPath(ctx, pad, pad, cardW, cardH, 28);
-    ctx.fillStyle = "rgba(2, 6, 23, 0.92)";
+    drawRoundedRectPath(ctx, pad, pad, cardW, cardH, 34);
+    ctx.fillStyle = "rgba(2, 6, 23, 0.94)";
     ctx.fill();
     ctx.restore();
 
     ctx.save();
-    drawRoundedRectPath(ctx, pad + 1.5, pad + 1.5, cardW - 3, cardH - 3, 27);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
-    ctx.lineWidth = 3;
+    drawRoundedRectPath(ctx, pad + 2, pad + 2, cardW - 4, cardH - 4, 32);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.lineWidth = 3.5;
     ctx.stroke();
     ctx.restore();
 
-    const leftX = pad + 28;
-    const rightX = pad + cardW - 28;
+    const leftX = pad + 38;
+    const rightX = pad + cardW - 38;
 
     // Row 1: Department
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    ctx.font = `600 26px ${FONT_FAMILY}`;
+    ctx.font = `600 40px ${FONT_FAMILY}`;
     ctx.fillStyle = "#a5b4fc";
-    ctx.fillText("部門", leftX, pad + 44);
+    ctx.fillText("部門", leftX, pad + 62);
 
     ctx.textAlign = "right";
-    ctx.font = `700 26px ${FONT_FAMILY}`;
+    ctx.font = `700 42px ${FONT_FAMILY}`;
     ctx.fillStyle = "#f1f5f9";
-    ctx.fillText(department, rightX, pad + 44, cardW - 150);
+    ctx.fillText(department, rightX, pad + 62, cardW - 190);
 
     // Row 2: Name + Job Title
     ctx.textAlign = "left";
-    ctx.font = `500 26px ${FONT_FAMILY}`;
+    ctx.font = `500 40px ${FONT_FAMILY}`;
     ctx.fillStyle = "#94a3b8";
-    ctx.fillText("名稱", leftX, pad + 96);
+    ctx.fillText("名稱", leftX, pad + 136);
 
     ctx.textAlign = "right";
-    ctx.font = `700 28px ${FONT_FAMILY}`;
+    ctx.font = `700 46px ${FONT_FAMILY}`;
     ctx.fillStyle = "#ffffff";
-    ctx.fillText(nameWithTitle, rightX, pad + 96, cardW - 150);
+    ctx.fillText(nameWithTitle, rightX, pad + 136, cardW - 190);
 
     // Divider line
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(leftX, pad + 126);
-    ctx.lineTo(rightX, pad + 126);
+    ctx.moveTo(leftX, pad + 178);
+    ctx.lineTo(rightX, pad + 178);
     ctx.stroke();
 
     // Row 3: Live Status Dot + Full Status Text
     ctx.textAlign = "left";
-    ctx.font = `500 26px ${FONT_FAMILY}`;
+    ctx.font = `500 40px ${FONT_FAMILY}`;
     ctx.fillStyle = "#94a3b8";
-    ctx.fillText("狀態", leftX, pad + 158);
+    ctx.fillText("狀態", leftX, pad + 224);
 
-    ctx.font = `700 26px ${FONT_FAMILY}`;
-    const maxStatusW = cardW - 190;
+    ctx.font = `700 42px ${FONT_FAMILY}`;
+    const maxStatusW = cardW - 235;
     const measuredStatusW = Math.min(
       maxStatusW,
       ctx.measureText(statusText).width
     );
     ctx.textAlign = "right";
     ctx.fillStyle = "#f8fafc";
-    ctx.fillText(statusText, rightX, pad + 158, maxStatusW);
+    ctx.fillText(statusText, rightX, pad + 224, maxStatusW);
 
     ctx.beginPath();
-    ctx.arc(rightX - measuredStatusW - 22, pad + 158, 9, 0, Math.PI * 2);
+    ctx.arc(rightX - measuredStatusW - 30, pad + 224, 13, 0, Math.PI * 2);
     ctx.fillStyle = statusHex;
     ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+    ctx.stroke();
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -392,8 +396,8 @@ export function AvatarOverheadBadge3D({
     };
   }, [hoverAsset]);
 
-  // Base world height keeps the pill at a crisp ~26px height across normal camera distances
-  const baseBadgeWorldH = showMicStatus ? 0.62 * (badgeAsset.height / 106) : 0.62;
+  // Base world height keeps the pill crisp and compact right above the head
+  const baseBadgeWorldH = showMicStatus ? 0.66 * (badgeAsset.height / 94) : 0.66;
   const badgeAspect = badgeAsset.width / Math.max(1, badgeAsset.height);
 
   useFrame((state) => {
@@ -402,7 +406,7 @@ export function AvatarOverheadBadge3D({
 
     const worldPos = sprite.getWorldPosition(tmpWorldPosRef.current);
     const dist = state.camera.position.distanceTo(worldPos);
-    const distScale = THREE.MathUtils.clamp(dist / 24, 0.52, 1.65);
+    const distScale = THREE.MathUtils.clamp(dist / 24, 0.55, 1.65);
 
     const worldH = baseBadgeWorldH * distScale;
     const worldW = worldH * badgeAspect;
@@ -410,9 +414,9 @@ export function AvatarOverheadBadge3D({
 
     const hoverSprite = hoverSpriteRef.current;
     if (hoverSprite && hoverAsset) {
-      const hoverH = 1.18 * distScale;
+      const hoverH = 2.35 * distScale;
       const hoverW = hoverH * (hoverAsset.width / hoverAsset.height);
-      hoverSprite.position.set(0, y + worldH + 0.08 * distScale, 0);
+      hoverSprite.position.set(0, y + worldH + 0.06 * distScale, 0);
       hoverSprite.scale.set(hoverW, hoverH, 1);
     }
   });

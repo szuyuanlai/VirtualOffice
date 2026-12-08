@@ -182,13 +182,13 @@ export function AvatarMesh3D({
     ? 0.14
     : 0;
   const effectiveCustomHeight = Math.min(
-    CUSTOM_AVATAR_TARGET_HEIGHT + 0.35,
-    Math.max(2.0, customModelHeight)
+    CUSTOM_AVATAR_TARGET_HEIGHT,
+    Math.max(1.9, customModelHeight)
   );
-  // Bottom-center anchored Sprite Y: sits cleanly above head/crown/halo and expands upward
+  // Bottom-center anchored Sprite Y: hugs snugly right above the character's head/crown
   const labelPosY = hasCustomModel
-    ? effectiveCustomHeight + seatedOffsetY + resolvedUserModelYOffset + 0.2
-    : (role === "owner" ? 1.84 : 1.7) + seatedOffsetY;
+    ? effectiveCustomHeight + seatedOffsetY + resolvedUserModelYOffset - 0.18
+    : (role === "owner" ? 1.66 : 1.54) + seatedOffsetY;
 
   // Built-in 3-Tier System Avatar (used directly when no custom `.glb` is set, or as Suspense/ErrorBoundary fallback)
   const defaultAvatarBody = (
